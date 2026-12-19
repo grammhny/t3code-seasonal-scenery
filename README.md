@@ -1,0 +1,110 @@
+# T3 Seasonal Scenery (v2.1)
+
+Unofficial, sanitized Canvas 2D seasonal scenery patch and custom-frontend source package for **T3 Code Desktop** (`pingdotgg/t3code`).
+
+> **Unofficial custom frontend.** This project is not affiliated with or endorsed by T3 Tools Inc. Custom frontends execute with T3 Code's desktop permissions — always audit the source/patch before building and make the **Trust and Use** decision manually.
+
+## Features
+
+- **Four local-calendar seasons** resolved strictly from `Date.getMonth()` with zero network calls, zero geolocation, and zero identity collection:
+  - **Winter (Dec–Feb):** Composer-safe frost & ice cracks, speed-based snow physics (slow cursor motion piles textured snow; medium/fast sweeps clear snow with spray puffs; steady snowfall replenishes cleared troughs), settled flickable snowmen, and three rotating winter scenes (`Warm-lit house`, `Igloo`, `Quiet classic`).
+  - **Spring (Mar–May):** Illustrated blossom branches, grass tufts, and drifting petals framing the composer corners.
+  - **Summer (Jun–Aug):** Warm golden sand drift, seashells, grass sprigs, and ambient light particles.
+  - **Fall (Sep–Nov):** Illustrated amber and crimson autumn foliage framing the composer corners.
+- **Composer-safe geometry:** Art and frost cracks bend and clip around padded safe zones for Attach, Model Picker, Dictate, Send, prompt text, labels, and focus rings so every control stays visible and clickable.
+- **Compact top-right controls:** One-click seasonal toggle (dynamic season icon) and compact options menu (`Season` override, `Winter scene` override, `Build a Snowman`, `Reset Snow & Snowmen`), persisted locally in `localStorage` / `sessionStorage`.
+- **Accessibility & isolation:** Honors `prefers-reduced-motion`, performs zero network requests, adds no background services, and touches no desktop bridge APIs or backend routes.
+
+## Visual Showcase
+
+Demo video (`1280×800`, H.264, `30 fps`, `17.97s`, captured against an isolated synthetic workspace): [media/t3-scenery-v2.1-demo.mp4](media/t3-scenery-v2.1-demo.mp4)
+
+| Winter (Warm-lit house) | Spring (Blossoms & petals) |
+| --- | --- |
+| ![Winter scenery](media/t3-scenery-v2.1-winter.png) | ![Spring scenery](media/t3-scenery-v2.1-spring.png) |
+
+| Summer (Sand & shells) | Fall (Autumn foliage) |
+| --- | --- |
+| ![Summer scenery](media/t3-scenery-v2.1-summer.png) | ![Fall scenery](media/t3-scenery-v2.1-fall.png) |
+
+## Audited Target Version
+
+| Field | Value |
+| --- | --- |
+| Upstream repository | `https://github.com/pingdotgg/t3code.git` |
+| Upstream tag | `v0.1.17-nightly.20261218.6431` |
+| Upstream commit | `6da2eccc26c15a661ef1247c0630867f341a4308` |
+| Patch file | `patches/t3code-seasonal-scenery-v2.1.patch` (16 files, `+10810 / -6`) |
+| Patch SHA-256 | `461EDE8601281E403FC19BC0DFFCE977B7E54736AD5FB5B46DD481C76F6B8CEA` |
+| Upstream official guide | [docs/user/custom-frontends.md](https://github.com/pingdotgg/t3code/blob/v0.1.17-nightly.20261218.6431/docs/user/custom-frontends.md) |
+
+Other T3 Code versions are not verified. Check **About T3 Code** before loading a built frontend.
+
+## Build from Source (Recommended)
+
+This repository ships only the sanitized Scenery v2.1 source files and unified diff — never modified application binaries or repacked `app.asar` files.
+
+1. **Check out the pinned upstream commit in a separate folder:**
+
+   ```sh
+   git clone https://github.com/pingdotgg/t3code.git t3code-scenery-build
+   cd t3code-scenery-build
+   git fetch origin tag v0.1.17-nightly.20261218.6431
+   git checkout --detach v0.1.17-nightly.20261218.6431
+   git rev-parse HEAD
+   # Must equal: 6da2eccc26c15a661ef1247c0630867f341a4308
+   ```
+
+2. **Audit and apply the Scenery-only patch:**
+
+   ```sh
+   git apply --check /path/to/t3code-seasonal-scenery/patches/t3code-seasonal-scenery-v2.1.patch
+   git apply /path/to/t3code-seasonal-scenery/patches/t3code-seasonal-scenery-v2.1.patch
+   ```
+
+3. **Install dependencies, run Scenery unit tests, and build `apps/web/dist` (using upstream Vite+ `vp`):**
+
+   ```sh
+   vp i
+   cd apps/web
+   vp test run --project unit src/components/winter/seasonalStore.test.ts src/components/winter/winterSceneryEngine.test.ts
+   vp build
+   ```
+
+4. **Verify generated notices:** Inspect `apps/web/dist/index.html` and `apps/web/dist/third-party-licenses.json` before loading.
+
+## Install a Built Folder or Release ZIP
+
+If you built `apps/web/dist` yourself (or downloaded a verified prebuilt Scenery-only release ZIP whose version matches **About T3 Code**):
+
+1. Save any unsent drafts in T3 Code.
+2. Confirm **About T3 Code** shows `0.1.17-nightly.20261218.6431`.
+3. If using a ZIP, extract the entire archive to a permanent local folder you plan to keep (the folder containing `index.html`).
+4. In T3 Code Desktop, open **View → Use Custom Frontend…** (on Windows and Linux, tap **Alt** to reveal the menu bar).
+5. Select the folder containing `index.html` (for example, `t3code-scenery-build/apps/web/dist`).
+6. **Manual trust decision:** Review the path carefully and click **Trust and Use** yourself only after verifying the source and build. Never delegate or automate clicking **Trust and Use**.
+
+## Rollback
+
+To return to the official bundled frontend at any time:
+
+- Open **View → Restore Bundled Frontend** (works even if a custom frontend fails to load or renders blank).
+- On load/crash screens, click **Use bundled frontend**.
+
+See upstream's [Custom frontends on desktop](https://github.com/pingdotgg/t3code/blob/v0.1.17-nightly.20261218.6431/docs/user/custom-frontends.md) guide for full recovery details.
+
+## Contents
+
+- `patches/t3code-seasonal-scenery-v2.1.patch` — Clean unified diff against `6da2eccc26c15a661ef1247c0630867f341a4308`.
+- `src/apps/web/src/components/winter/` — Sanitized Scenery v2.1 TypeScript source and unit test files for direct inspection.
+- `media/` — Demo MP4 and four seasonal PNG screenshots captured in an isolated synthetic workspace.
+- `PROVENANCE.md` — Source lineage, SHA-256 checksums, and privacy/license audit record.
+- `AGENTS.md` — Step-by-step safety instructions for AI coding agents.
+- `LICENSE` — MIT License for this Scenery patch/overlay.
+- `UPSTREAM-LICENSE-T3.txt` — Upstream MIT License for `pingdotgg/t3code`.
+
+## Licensing & Attribution
+
+- Seasonal Scenery v2.1 patch, overlay components, and documentation are licensed under the [MIT License](LICENSE).
+- T3 Code is developed by T3 Tools Inc. and licensed under the MIT License (`Copyright (c) 2026 T3 Tools Inc.`); see [UPSTREAM-LICENSE-T3.txt](UPSTREAM-LICENSE-T3.txt).
+- When building `apps/web/dist` from the upstream monorepo, Vite+ emits `third-party-licenses.json` inside the build output. Retain that file alongside any redistributed build archive.
