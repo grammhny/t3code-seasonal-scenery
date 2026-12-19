@@ -110,6 +110,7 @@ export interface Snowman {
   readonly id: number;
   localX: number;
   x: number;
+  readonly groundHeight: number;
   readonly hat: "tophat" | "beanie";
   readonly scarfColor: string;
   readonly lean: number;
@@ -124,6 +125,7 @@ export interface SnowmanSnapshot {
   readonly id: number;
   readonly localX: number;
   readonly x: number;
+  readonly groundHeight: number;
   readonly hat: "tophat" | "beanie";
   readonly scarfColor: string;
   readonly lean: number;
@@ -141,6 +143,28 @@ export interface RidgeSpec {
   readonly cornerRadiusPx?: number | undefined;
 }
 
+export interface EasedTextZone {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly r: number;
+  readonly strength: number;
+}
+
+export interface TextRetreatField {
+  setTargets(
+    typedLines: readonly SafeZoneRect[],
+    caretZone: SafeZoneRect | null,
+    opts?: { readonly snap?: boolean | undefined },
+  ): void;
+  step(dtSec: number): boolean;
+  isAnimating(): boolean;
+  getActiveZones(): readonly EasedTextZone[];
+  getSignature(): string;
+  reset(): void;
+}
+
 export interface CardFrostOptions {
   readonly ctx: CanvasRenderingContext2D;
   readonly width: number;
@@ -153,6 +177,7 @@ export interface CardFrostOptions {
   readonly palette?: FrostPalette | undefined;
   readonly pileHeights?: Float32Array | null | undefined;
   readonly safeZones?: readonly SafeZoneRect[] | undefined;
+  readonly textRetreatZones?: readonly EasedTextZone[] | undefined;
 }
 
 export interface ContextFractionOptions {
@@ -400,6 +425,277 @@ function lruSet<V>(map: Map<string, V>, key: string, value: V, maxEntries = 24):
 const CRACK_DEFLECT_MARGIN = 38;
 const CRACK_TAPER_FEATHER = 22;
 
+export const DEFAULT_TEXT_RETREAT_RX = 36;
+export const DEFAULT_TEXT_RETREAT_RY = 11;
+
+/**
+ * Smooth anisotropic visibility multiplier around active eased text/caret zones.
+ * Tight vertical falloff (ry = 11) keeps cracks near Attach unchanged when typing on
+ * line 1, while wider horizontal falloff (rx = 36) lets tendrils near line end retreat
+ * and fade gradually over several characters.
+ */
+export function textRetreatVisibility(
+  px: number,
+  py: number,
+  zones: readonly EasedTextZone[] | undefined,
+  rx = DEFAULT_TEXT_RETREAT_RX,
+  ry = DEFAULT_TEXT_RETREAT_RY,
+): number {
+  if (!zones || zones.length === 0) return 1;
+  let minVis = 1;
+  for (const z of zones) {
+    if (z.strength <= 0.004) continue;
+    const dx = Math.max(z.x - px, 0, px - (z.x + z.w));
+    const dy = Math.max(z.y - py, 0, py - (z.y + z.h));
+    const eff = Math.hypot(dx / rx, dy / ry);
+    const clearFactor = smoothstep(0.14, 1.0, eff);
+    const zoneVis = 1 - z.strength * (1 - clearFactor);
+    if (zoneVis < minVis) minVis = zoneVis;
+    if (minVis <= 0) return 0;
+  }
+  return minVis;
+}
+
+function transformEasedZonesToCorner(
+  zones: readonly EasedTextZone[] | undefined,
+  tx: number,
+  ty: number,
+  sx: number,
+  sy: number,
+  maxRadius: number,
+  margin = 48,
+): EasedTextZone[] {
+  if (!zones || zones.length === 0) return [];
+  const invSx = sx >= 0 ? 1 : -1;
+  const invSy = sy >= 0 ? 1 : -1;
+  const bound = maxRadius + margin;
+  const out: EasedTextZone[] = [];
+  for (const z of zones) {
+    if (z.strength <= 0.004) continue;
+    const x0 = (z.x - tx) * invSx;
+    const x1 = (z.x + z.w - tx) * invSx;
+    const y0 = (z.y - ty) * invSy;
+    const y1 = (z.y + z.h - ty) * invSy;
+    const minX = Math.min(x0, x1);
+    const maxX = Math.max(x0, x1);
+    const minY = Math.min(y0, y1);
+    const maxY = Math.max(y0, y1);
+    if (maxX < -margin || minX > bound || maxY < -margin || minY > bound) continue;
+    const w = maxX - minX;
+    const h = maxY - minY;
+    out.push({
+      x: minX,
+      y: minY,
+      w,
+      h,
+      r: Math.max(0, Math.min(z.r, w * 0.5, h * 0.5)),
+      strength: z.strength,
+    });
+  }
+  return out;
+}
+
+interface EasedZoneEntry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  r: number;
+  strength: number;
+  tx: number;
+  ty: number;
+  tw: number;
+  th: number;
+  tr: number;
+  ts: number;
+}
+
+/**
+ * Tracks per-line typed text rects and the active caret with silky asymmetric easing:
+ * fast local retreat as typed characters approach frost, slower gradual return after
+ * deleting/backspacing. Zero idle CPU once settled.
+ */
+export function createTextRetreatField(): TextRetreatField {
+  const entries = new Map<string, EasedZoneEntry>();
+  const kExpand = 14;
+  const kRetreat = 10;
+  const kReturn = 2.6;
+
+  function applyTarget(key: string, rect: SafeZoneRect, snap = false): void {
+    const existing = entries.get(key);
+    if (existing) {
+      existing.tx = rect.x;
+      existing.ty = rect.y;
+      existing.tw = rect.w;
+      existing.th = rect.h;
+      existing.tr = rect.r;
+      existing.ts = 1;
+      if (snap) {
+        existing.x = rect.x;
+        existing.y = rect.y;
+        existing.w = rect.w;
+        existing.h = rect.h;
+        existing.r = rect.r;
+        existing.strength = 1;
+      }
+    } else {
+      entries.set(key, {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        r: rect.r,
+        strength: snap ? 1 : 0,
+        tx: rect.x,
+        ty: rect.y,
+        tw: rect.w,
+        th: rect.h,
+        tr: rect.r,
+        ts: 1,
+      });
+    }
+  }
+
+  function isEntryAnimating(e: EasedZoneEntry): boolean {
+    return (
+      Math.abs(e.tx - e.x) > 0.15 ||
+      Math.abs(e.ty - e.y) > 0.15 ||
+      Math.abs(e.tw - e.w) > 0.15 ||
+      Math.abs(e.th - e.h) > 0.15 ||
+      Math.abs(e.ts - e.strength) > 0.004
+    );
+  }
+
+  return {
+    setTargets(typedLines, caretZone, opts) {
+      const snap = Boolean(opts?.snap);
+      const seen = new Set<string>();
+      for (let i = 0; i < typedLines.length; i++) {
+        const line = typedLines[i];
+        if (!line) continue;
+        const key = `line-${i}`;
+        seen.add(key);
+        applyTarget(key, line, snap);
+      }
+      if (caretZone) {
+        seen.add("caret");
+        applyTarget("caret", caretZone, snap);
+      }
+      for (const [key, entry] of entries) {
+        if (!seen.has(key)) {
+          if (snap) {
+            entries.delete(key);
+          } else {
+            entry.ts = 0;
+          }
+        }
+      }
+    },
+    step(dtSec) {
+      if (entries.size === 0) return false;
+      const dt = Math.max(0, Math.min(0.05, dtSec));
+      const fExpand = 1 - Math.exp(-kExpand * dt);
+      const fRetreat = 1 - Math.exp(-kRetreat * dt);
+      const fReturn = 1 - Math.exp(-kReturn * dt);
+      let animating = false;
+
+      for (const [key, e] of entries) {
+        const fPos = e.ts > 0 ? fExpand : fReturn;
+        e.x += (e.tx - e.x) * fPos;
+        e.y += (e.ty - e.y) * fPos;
+        e.w += (e.tw - e.w) * (e.tw >= e.w ? fExpand : fReturn);
+        e.h += (e.th - e.h) * (e.th >= e.h ? fExpand : fReturn);
+        e.r += (e.tr - e.r) * fPos;
+        e.strength += (e.ts - e.strength) * (e.ts >= e.strength ? fRetreat : fReturn);
+
+        if (e.ts === 0 && e.strength < 0.004) {
+          entries.delete(key);
+          continue;
+        }
+        if (Math.abs(e.tx - e.x) <= 0.15) e.x = e.tx;
+        if (Math.abs(e.ty - e.y) <= 0.15) e.y = e.ty;
+        if (Math.abs(e.tw - e.w) <= 0.15) e.w = e.tw;
+        if (Math.abs(e.th - e.h) <= 0.15) e.h = e.th;
+        if (Math.abs(e.tr - e.r) <= 0.15) e.r = e.tr;
+        if (Math.abs(e.ts - e.strength) <= 0.004) e.strength = e.ts;
+
+        if (isEntryAnimating(e)) {
+          animating = true;
+        }
+      }
+      return animating;
+    },
+    isAnimating() {
+      for (const e of entries.values()) {
+        if (isEntryAnimating(e)) return true;
+      }
+      return false;
+    },
+    getActiveZones() {
+      if (entries.size === 0) return [];
+      const out: EasedTextZone[] = [];
+      for (const e of entries.values()) {
+        if (e.strength <= 0.004 || e.w <= 0.5 || e.h <= 0.5) continue;
+        out.push({ x: e.x, y: e.y, w: e.w, h: e.h, r: e.r, strength: e.strength });
+      }
+      return out;
+    },
+    getSignature() {
+      if (entries.size === 0) return "";
+      const parts: string[] = [];
+      for (const [key, e] of entries) {
+        if (e.strength <= 0.004 && e.ts === 0) continue;
+        parts.push(
+          `${key}:${Math.round(e.x)},${Math.round(e.y)},${Math.round(e.w)},${Math.round(e.h)},${Math.round(e.strength * 100)}`,
+        );
+      }
+      parts.sort();
+      return parts.join(";");
+    },
+    reset() {
+      entries.clear();
+    },
+  };
+}
+
+function softClearEasedTextZones(
+  ctx: CanvasRenderingContext2D,
+  zones: readonly EasedTextZone[],
+  featherPx = 7,
+): void {
+  const active = zones.filter((z) => z.strength > 0.01 && z.w > 0.5 && z.h > 0.5);
+  if (active.length === 0) return;
+  const steps = 6;
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.fillStyle = "#000000";
+
+  for (const z of active) {
+    let prevT = 1;
+    for (let k = steps - 1; k >= 1; k--) {
+      const d = (featherPx * k) / steps;
+      const targetT = 1 - z.strength * (1 - smoothstep(0, featherPx, d));
+      const conditionalAlpha = prevT > 1e-4 ? Math.max(0, Math.min(1, 1 - targetT / prevT)) : 0;
+      prevT = targetT;
+      if (conditionalAlpha <= 0.002) continue;
+      ctx.globalAlpha = conditionalAlpha;
+      ctx.beginPath();
+      drawRoundedRectPath(ctx, z.x - d, z.y - d, z.w + d * 2, z.h + d * 2, z.r + d);
+      ctx.fill();
+    }
+    const innerTargetT = 1 - z.strength;
+    const innerAlpha =
+      prevT > 1e-4 ? Math.max(0, Math.min(1, 1 - innerTargetT / prevT)) : z.strength;
+    if (innerAlpha > 0.002) {
+      ctx.globalAlpha = innerAlpha;
+      ctx.beginPath();
+      drawRoundedRectPath(ctx, z.x, z.y, z.w, z.h, z.r);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function blendAngleTowardVector(angle: number, dirX: number, dirY: number, blend: number): number {
   const targetAngle = Math.atan2(dirY, dirX);
   let delta = targetAngle - angle;
@@ -417,6 +713,7 @@ export function buildCrackBranch(
   depth: number,
   widthStart: number,
   safeZones?: readonly SafeZoneRect[] | undefined,
+  branchSeed = 0,
 ): CornerCracks {
   const segments: CrackSegment[] = [];
   const glints: StarGlint[] = [];
@@ -450,7 +747,14 @@ export function buildCrackBranch(
     let tipMinDist = Infinity;
 
     if (hasZones) {
-      const flowHere = safeZoneFlowField(cx, cy, Math.cos(a), Math.sin(a), safeZones, CRACK_DEFLECT_MARGIN);
+      const flowHere = safeZoneFlowField(
+        cx,
+        cy,
+        Math.cos(a),
+        Math.sin(a),
+        safeZones,
+        CRACK_DEFLECT_MARGIN,
+      );
       if (flowHere.minDist < 30) {
         step *= 0.58;
       }
@@ -478,8 +782,9 @@ export function buildCrackBranch(
           const oppX = (dotChosen >= 0 ? -t1x : t1x) + flowHere.nearestNormalX * 0.25;
           const oppY = (dotChosen >= 0 ? -t1y : t1y) + flowHere.nearestNormalY * 0.25;
           const oppAngle = Math.atan2(oppY, oppX);
+          const oppSeed = (branchSeed ^ 0x51a7c3) + i * 131;
           const oppBranch = buildCrackBranch(
-            rng,
+            mulberry32(oppSeed),
             cx,
             cy,
             oppAngle,
@@ -487,6 +792,7 @@ export function buildCrackBranch(
             depth + 1,
             Math.max(0.45, widthStart * (1 - t * 0.55) * 0.82),
             safeZones,
+            oppSeed,
           );
           segments.push(...oppBranch.segments);
           glints.push(...oppBranch.glints);
@@ -497,7 +803,14 @@ export function buildCrackBranch(
       ny = cy + Math.sin(a) * step;
 
       // Second lookahead deflection using the candidate tip keeps cracks bending cleanly around corners.
-      const flowTip = safeZoneFlowField(nx, ny, Math.cos(a), Math.sin(a), safeZones, CRACK_DEFLECT_MARGIN);
+      const flowTip = safeZoneFlowField(
+        nx,
+        ny,
+        Math.cos(a),
+        Math.sin(a),
+        safeZones,
+        CRACK_DEFLECT_MARGIN,
+      );
       tipMinDist = flowTip.minDist;
       if (flowTip.strength > 0) {
         const blendTip = flowTip.minDist < 8 ? 0.92 : 0.42 + 0.42 * flowTip.strength;
@@ -544,7 +857,18 @@ export function buildCrackBranch(
       const bLen =
         totalLen * (depth === 0 ? 0.34 + rng() * 0.24 : 0.42 + rng() * 0.2) * (1 - t * 0.48);
       if (bLen >= 7) {
-        const child = buildCrackBranch(rng, nx, ny, bAngle, bLen, depth + 1, w1 * 0.85, safeZones);
+        const childSeed = (branchSeed ^ 0x2c9e1d) + i * 257;
+        const child = buildCrackBranch(
+          mulberry32(childSeed),
+          nx,
+          ny,
+          bAngle,
+          bLen,
+          depth + 1,
+          w1 * 0.85,
+          safeZones,
+          childSeed,
+        );
         segments.push(...child.segments);
         glints.push(...child.glints);
         if (depth === 0 && rng() < 0.65) {
@@ -578,37 +902,38 @@ export function buildCornerCracks(
   radius: number,
   safeZones?: readonly SafeZoneRect[] | undefined,
 ): CornerCracks {
-  const rng = mulberry32(seed * 73 + 17);
   const primaryCount = scale >= 0.9 ? 7 : scale >= 0.65 ? 5 : 4;
   const allSegs: CrackSegment[] = [];
   const allGlints: StarGlint[] = [];
   const hasZones = safeZones !== undefined && safeZones.length > 0;
 
   for (let i = 0; i < primaryCount; i++) {
+    const branchSeed = (seed * 73 + 17 + i * 9973) | 0;
+    const branchRng = mulberry32(branchSeed);
     let sx = 0;
     let sy = 0;
     let ang = Math.PI / 4;
     if (i === 0 || i === 1) {
       // Originate right on the rounded corner arc for dramatic glass fracture feel.
-      const k = Math.PI + ((i + 0.35 + rng() * 0.3) / 2) * (Math.PI / 2);
+      const k = Math.PI + ((i + 0.35 + branchRng() * 0.3) / 2) * (Math.PI / 2);
       sx = Math.max(0.5, radius + Math.cos(k) * radius);
       sy = Math.max(0.5, radius + Math.sin(k) * radius);
-      ang = Math.PI / 4 + (rng() - 0.5) * 0.55;
+      ang = Math.PI / 4 + (branchRng() - 0.5) * 0.55;
     } else if (i % 2 === 0) {
       // Along top edge shooting diagonally inward.
-      sx = radius + 6 + rng() * 98 * scale;
+      sx = radius + 6 + branchRng() * 98 * scale;
       sy = 0.5;
-      ang = Math.PI / 2 + (rng() - 0.32) * 0.92;
+      ang = Math.PI / 2 + (branchRng() - 0.32) * 0.92;
     } else {
       // Along vertical edge shooting horizontally/diagonally inward.
       sx = 0.5;
-      sy = radius + 4 + rng() * 62 * scale;
-      ang = (rng() - 0.32) * 0.92;
+      sy = radius + 4 + branchRng() * 62 * scale;
+      ang = (branchRng() - 0.32) * 0.92;
     }
-    const len = (42 + rng() * 63) * scale;
+    const len = (42 + branchRng() * 63) * scale;
     const wStart = scale >= 0.9 ? 1.35 : scale >= 0.65 ? 1.1 : 0.9;
     if (hasZones && pointInsideAnySafeZone(sx, sy, safeZones, 0)) continue;
-    const branch = buildCrackBranch(rng, sx, sy, ang, len, 0, wStart, safeZones);
+    const branch = buildCrackBranch(branchRng, sx, sy, ang, len, 0, wStart, safeZones, branchSeed);
     allSegs.push(...branch.segments);
     allGlints.push(...branch.glints);
   }
@@ -705,9 +1030,11 @@ export function drawFrostFern(
   alpha: number,
   progress: number,
   safeZones?: readonly SafeZoneRect[] | undefined,
+  textRetreatZones?: readonly EasedTextZone[] | undefined,
 ): void {
   if (progress <= 0 || len < 2.5) return;
   const hasZones = safeZones !== undefined && safeZones.length > 0;
+  const hasTextRetreat = textRetreatZones !== undefined && textRetreatZones.length > 0;
   const startFall = hasZones ? safeZoneFalloffFactor(x0, y0, safeZones, 20) : 1;
   if (startFall < 0.05) return;
 
@@ -726,22 +1053,41 @@ export function drawFrostFern(
     if (hasZones) {
       const flow = safeZoneFlowField(cx, cy, Math.cos(a), Math.sin(a), safeZones, 24);
       if (flow.strength > 0) {
-        a = blendAngleTowardVector(a, flow.dirX, flow.dirY, flow.minDist < 6 ? 0.72 : 0.45 * flow.strength);
+        a = blendAngleTowardVector(
+          a,
+          flow.dirX,
+          flow.dirY,
+          flow.minDist < 6 ? 0.72 : 0.45 * flow.strength,
+        );
       }
     }
     const nx = cx + Math.cos(a) * step;
     const ny = cy + Math.sin(a) * step;
-    const segFall = hasZones ? safeZoneFalloffFactor((cx + nx) * 0.5, (cy + ny) * 0.5, safeZones, 20) : 1;
+    const segFall = hasZones
+      ? safeZoneFalloffFactor((cx + nx) * 0.5, (cy + ny) * 0.5, safeZones, 20)
+      : 1;
     if (segFall < 0.05) break;
-    if (tPrev < progress) {
+    const textVis = hasTextRetreat
+      ? textRetreatVisibility((cx + nx) * 0.5, (cy + ny) * 0.5, textRetreatZones, 34, 11)
+      : 1;
+    if (tPrev < progress && textVis > 0.02) {
       const u = clamp01((progress - tPrev) * segs);
-      ctx.globalAlpha = clamp01(alpha * (1 - t * 0.7) * segFall);
-      ctx.lineWidth = Math.max(0.32, (1.05 - depth * 0.28) * (1 - t * 0.45) * (0.35 + 0.65 * segFall));
+      ctx.globalAlpha = clamp01(alpha * (1 - t * 0.7) * segFall * textVis);
+      ctx.lineWidth = Math.max(
+        0.32,
+        (1.05 - depth * 0.28) * (1 - t * 0.45) * (0.35 + 0.65 * segFall) * (0.3 + 0.7 * textVis),
+      );
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(cx + (nx - cx) * u, cy + (ny - cy) * u);
       ctx.stroke();
-      if ((depth < 1 || (depth < 2 && len > 13)) && i < segs && u >= 1 && segFall > 0.18) {
+      if (
+        (depth < 1 || (depth < 2 && len > 13)) &&
+        i < segs &&
+        u >= 1 &&
+        segFall > 0.18 &&
+        textVis > 0.12
+      ) {
         const bLen = len * 0.36 * (1 - t * 0.8) * (0.7 + r1 * 0.6);
         const bProg = clamp01(((progress - t) / (1 - t + 0.001)) * 1.15);
         const nextSeed = (seed * 31 + i * 7) % 2147483000;
@@ -756,6 +1102,7 @@ export function drawFrostFern(
           alpha * 0.8,
           bProg,
           safeZones,
+          textRetreatZones,
         );
         drawFrostFern(
           ctx,
@@ -768,6 +1115,7 @@ export function drawFrostFern(
           alpha * 0.8,
           bProg,
           safeZones,
+          textRetreatZones,
         );
       }
     }
@@ -810,10 +1158,12 @@ export function drawIceCracks(
   cracks: CornerCracks,
   grow: number,
   palette: FrostPalette,
+  textRetreatZones?: readonly EasedTextZone[] | undefined,
 ): void {
   if (!cracks.segments.length || grow < 0.08) return;
   const progress = clamp01((grow - 0.08) / 0.86);
   if (progress <= 0) return;
+  const hasTextRetreat = textRetreatZones !== undefined && textRetreatZones.length > 0;
 
   ctx.save();
   ctx.lineCap = "round";
@@ -826,6 +1176,46 @@ export function drawIceCracks(
     return Math.pow(clamp01(blended), 1.25);
   };
 
+  const computeSegSpan = (
+    s: CrackSegment,
+    baseU: number,
+  ): { x0: number; y0: number; x1: number; y1: number; vis: number } | null => {
+    if (!hasTextRetreat) {
+      return {
+        x0: s.x0,
+        y0: s.y0,
+        x1: s.x0 + (s.x1 - s.x0) * baseU,
+        y1: s.y0 + (s.y1 - s.y0) * baseU,
+        vis: 1,
+      };
+    }
+    const vis0 = textRetreatVisibility(s.x0, s.y0, textRetreatZones);
+    const vis1 = textRetreatVisibility(s.x1, s.y1, textRetreatZones);
+    if (Math.max(vis0, vis1) <= 0.01) return null;
+    const minVis = Math.min(vis0, vis1);
+    const avgVis = 0.5 * (vis0 + vis1);
+    const vis = Math.pow(clamp01(0.55 * avgVis + 0.45 * minVis), 1.15);
+    if (vis <= 0.01) return null;
+
+    let startU = 0;
+    let endU = baseU;
+    if (vis1 < vis0) {
+      endU = Math.min(endU, smoothstep(0.02, 0.88, vis1));
+    } else if (vis0 < vis1) {
+      startU = 1 - smoothstep(0.02, 0.88, vis0);
+    }
+    if (endU - startU <= 0.005) return null;
+    const dx = s.x1 - s.x0;
+    const dy = s.y1 - s.y0;
+    return {
+      x0: s.x0 + dx * startU,
+      y0: s.y0 + dy * startU,
+      x1: s.x0 + dx * endU,
+      y1: s.y0 + dy * endU,
+      vis,
+    };
+  };
+
   // Pass 1: translucent ice-blue halo glow
   ctx.strokeStyle = palette.crackGlowRgba;
   for (const s of cracks.segments) {
@@ -833,12 +1223,14 @@ export function drawIceCracks(
     const taper = segTaper(s);
     if (taper <= 0.01) continue;
     const u = clamp01((progress - s.t) / (s.tNext - s.t + 0.0001));
+    const span = computeSegSpan(s, u);
+    if (!span) continue;
     const fade = (1 - s.t * 0.65) * (s.depth === 0 ? 1 : s.depth === 1 ? 0.78 : 0.56);
-    ctx.globalAlpha = clamp01(fade * grow * 0.92 * taper);
-    ctx.lineWidth = Math.max(0.4, s.w0 + 1.8 * taper);
+    ctx.globalAlpha = clamp01(fade * grow * 0.92 * taper * span.vis);
+    ctx.lineWidth = Math.max(0.4, (s.w0 + 1.8 * taper) * (0.25 + 0.75 * span.vis));
     ctx.beginPath();
-    ctx.moveTo(s.x0, s.y0);
-    ctx.lineTo(s.x0 + (s.x1 - s.x0) * u, s.y0 + (s.y1 - s.y0) * u);
+    ctx.moveTo(span.x0, span.y0);
+    ctx.lineTo(span.x1, span.y1);
     ctx.stroke();
   }
 
@@ -849,12 +1241,14 @@ export function drawIceCracks(
     const taper = segTaper(s);
     if (taper <= 0.01) continue;
     const u = clamp01((progress - s.t) / (s.tNext - s.t + 0.0001));
+    const span = computeSegSpan(s, u);
+    if (!span) continue;
     const fade = (1 - s.t * 0.62) * (s.depth === 0 ? 0.9 : 0.6);
-    ctx.globalAlpha = clamp01(fade * grow * taper);
-    ctx.lineWidth = Math.max(0.32, s.w0 * 0.95);
+    ctx.globalAlpha = clamp01(fade * grow * taper * span.vis);
+    ctx.lineWidth = Math.max(0.32, s.w0 * 0.95 * (0.25 + 0.75 * span.vis));
     ctx.beginPath();
-    ctx.moveTo(s.x0 + 0.8, s.y0 + 0.8);
-    ctx.lineTo(s.x0 + 0.8 + (s.x1 - s.x0) * u, s.y0 + 0.8 + (s.y1 - s.y0) * u);
+    ctx.moveTo(span.x0 + 0.8, span.y0 + 0.8);
+    ctx.lineTo(span.x1 + 0.8, span.y1 + 0.8);
     ctx.stroke();
   }
 
@@ -865,25 +1259,29 @@ export function drawIceCracks(
     const taper = segTaper(s);
     if (taper <= 0.01) continue;
     const u = clamp01((progress - s.t) / (s.tNext - s.t + 0.0001));
+    const span = computeSegSpan(s, u);
+    if (!span) continue;
     const fade = (1 - s.t * 0.58) * (s.depth === 0 ? 0.94 : s.depth === 1 ? 0.72 : 0.52);
-    ctx.globalAlpha = clamp01(fade * grow * taper);
-    ctx.lineWidth = Math.max(0.24, (s.w0 + s.w1) * 0.5);
+    ctx.globalAlpha = clamp01(fade * grow * taper * span.vis);
+    ctx.lineWidth = Math.max(0.24, (s.w0 + s.w1) * 0.5 * (0.25 + 0.75 * span.vis));
     ctx.beginPath();
-    ctx.moveTo(s.x0, s.y0);
-    ctx.lineTo(s.x0 + (s.x1 - s.x0) * u, s.y0 + (s.y1 - s.y0) * u);
+    ctx.moveTo(span.x0, span.y0);
+    ctx.lineTo(span.x1, span.y1);
     ctx.stroke();
   }
 
   // Crystalline 4-point star glints at select primary junctions
   for (const g of cracks.glints) {
+    const gVis = hasTextRetreat ? textRetreatVisibility(g.x, g.y, textRetreatZones) : 1;
+    if (gVis <= 0.02) continue;
     drawStarGlint(
       ctx,
       g.x,
       g.y,
-      g.size * (0.65 + 0.35 * grow),
+      g.size * (0.65 + 0.35 * grow) * (0.4 + 0.6 * gVis),
       g.rot,
       palette.glintRgb,
-      g.alpha * grow * clamp01(progress * 1.4 - 0.15),
+      g.alpha * grow * clamp01(progress * 1.4 - 0.15) * gVis,
     );
   }
   ctx.restore();
@@ -901,6 +1299,7 @@ export function drawCornerFrost(
   cornerRadius: number,
   palette: FrostPalette,
   safeZones?: readonly SafeZoneRect[] | undefined,
+  textRetreatZones?: readonly EasedTextZone[] | undefined,
 ): void {
   const r = 175 * scale * (0.28 + 0.72 * grow);
   if (r <= 1) return;
@@ -909,7 +1308,12 @@ export function drawCornerFrost(
     safeZones && safeZones.length > 0
       ? transformSafeZonesToCorner(safeZones, tx, ty, sx, sy, r, 42)
       : undefined;
+  const localTextZones =
+    textRetreatZones && textRetreatZones.length > 0
+      ? transformEasedZonesToCorner(textRetreatZones, tx, ty, sx, sy, r, 48)
+      : undefined;
   const hasZones = localZones !== undefined && localZones.length > 0;
+  const hasTextZones = localTextZones !== undefined && localTextZones.length > 0;
   const geom = buildCornerGeometry(seed, scale, rad, localZones);
   ctx.save();
   ctx.translate(tx, ty);
@@ -925,7 +1329,12 @@ export function drawCornerFrost(
     ctx.fillStyle = haze;
     ctx.fillRect(0, 0, r, r);
   } else {
-    const clouds: readonly { readonly ax: number; readonly ay: number; readonly tr: number; readonly w: number }[] = [
+    const clouds: readonly {
+      readonly ax: number;
+      readonly ay: number;
+      readonly tr: number;
+      readonly w: number;
+    }[] = [
       { ax: rad * 0.25, ay: rad * 0.25, tr: r * 0.92, w: 0.95 },
       { ax: r * 0.28, ay: 4, tr: r * 0.62, w: 0.7 },
       { ax: r * 0.56, ay: 4, tr: r * 0.44, w: 0.52 },
@@ -961,12 +1370,19 @@ export function drawCornerFrost(
         fall = safeZoneFalloffFactor(s.x, s.y, localZones, 26);
         if (fall <= 0.04) continue;
         // Deterministic spatial density thinning so crystals dissolve naturally around controls.
-        const keepHash = (((si * 2654435761) >>> 0) / 4294967296);
+        const keepHash = ((si * 2654435761) >>> 0) / 4294967296;
         if (keepHash > fall * fall + 0.12) continue;
+      }
+      if (hasTextZones) {
+        const textVis = textRetreatVisibility(s.x, s.y, localTextZones, 34, 11);
+        fall *= textVis;
+        if (fall <= 0.04) continue;
       }
       const b = Math.min(
         7,
-        Math.floor((((1 - s.d / r) * s.baseAlpha * palette.speckAlphaScale * grow * fall) / speckMax) * 8),
+        Math.floor(
+          (((1 - s.d / r) * s.baseAlpha * palette.speckAlphaScale * grow * fall) / speckMax) * 8,
+        ),
       );
       buckets[b]?.push(s);
     }
@@ -993,11 +1409,12 @@ export function drawCornerFrost(
       f.baseAlpha * palette.fernAlphaScale,
       clamp01(grow * 1.7 - (1 - f.near) * 0.7),
       localZones,
+      localTextZones,
     );
   }
 
-  // Layered glass-fracture ice cracks
-  drawIceCracks(ctx, geom.cracks, grow, palette);
+  // Layered glass-fracture ice cracks (stable topology, smoothly faded/retreated near typed text)
+  drawIceCracks(ctx, geom.cracks, grow, palette, localTextZones);
 
   ctx.globalAlpha = 1;
   const rim = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.94);
@@ -1022,9 +1439,11 @@ export function drawTopInnerRime(
   palette: FrostPalette,
   pileHeights: Float32Array | null | undefined,
   safeZones?: readonly SafeZoneRect[] | undefined,
+  textRetreatZones?: readonly EasedTextZone[] | undefined,
 ): void {
   if (width <= 40 || grow < 0.08) return;
   const hasZones = safeZones !== undefined && safeZones.length > 0;
+  const hasTextZones = textRetreatZones !== undefined && textRetreatZones.length > 0;
   const rimeH = 11 + 7 * grow;
   ctx.save();
   const grad = ctx.createLinearGradient(0, 0, 0, rimeH);
@@ -1038,7 +1457,7 @@ export function drawTopInnerRime(
   if (!hasZones) {
     ctx.fillRect(xStart, 0, Math.max(0, xEnd - xStart), rimeH);
   } else {
-    // Contoured top inner rime whose vertical depth flows smoothly around placeholder/controls.
+    // Contoured top inner rime whose vertical depth flows smoothly around structural controls.
     const step = 8;
     const xs: number[] = [];
     const hs: number[] = [];
@@ -1084,8 +1503,15 @@ export function drawTopInnerRime(
       len = Math.min(len, avail - 5);
       if (len < 2) continue;
     }
+    const textVis = hasTextZones
+      ? textRetreatVisibility(tx, len * 0.5, textRetreatZones, 34, 11)
+      : 1;
+    if (textVis <= 0.02) continue;
     const icGrad = ctx.createLinearGradient(tx, 0, tx, len);
-    icGrad.addColorStop(0, `rgba(${palette.crackCoreRgb},${0.46 * grow + pileBoost * 0.22})`);
+    icGrad.addColorStop(
+      0,
+      `rgba(${palette.crackCoreRgb},${(0.46 * grow + pileBoost * 0.22) * textVis})`,
+    );
     icGrad.addColorStop(1, `rgba(${palette.crackCoreRgb},0)`);
     ctx.globalAlpha = 1;
     ctx.fillStyle = icGrad;
@@ -1118,8 +1544,19 @@ export function drawTopInnerRime(
       crackLen = Math.min(crackLen, avail - 3);
       if (crackLen < 5) continue;
     }
-    const branch = buildCrackBranch(crackRng, cx, 0.5, crackAng, crackLen, 0, 0.82, safeZones);
-    drawIceCracks(ctx, branch, grow * (0.62 + pileBoost * 0.35), palette);
+    const branchSeed = 887 + c * 9973;
+    const branch = buildCrackBranch(
+      mulberry32(branchSeed),
+      cx,
+      0.5,
+      crackAng,
+      crackLen,
+      0,
+      0.82,
+      safeZones,
+      branchSeed,
+    );
+    drawIceCracks(ctx, branch, grow * (0.62 + pileBoost * 0.35), palette, textRetreatZones);
   }
   ctx.restore();
 }
@@ -1135,7 +1572,8 @@ export function drawCardFrost({
   bottomRightRadius = 20,
   palette = FROST_DARK,
   pileHeights = null,
-  safeZones = undefined,
+  safeZones,
+  textRetreatZones,
 }: CardFrostOptions): void {
   ctx.clearRect(0, 0, width, height);
   if (grow < 0.01 || width <= 0 || height <= 0) return;
@@ -1143,9 +1581,48 @@ export function drawCardFrost({
   if (scale <= 0) return;
 
   // 4-corner asymmetric framing: hero frost top-right, balanced cracks across all four corners.
-  drawCornerFrost(ctx, width, 0, -1, 1, scale * 1.24, 7, grow, topRightRadius, palette, safeZones);
-  drawCornerFrost(ctx, 0, height, 1, -1, scale * 0.74, 23, grow, bottomLeftRadius, palette, safeZones);
-  drawCornerFrost(ctx, 0, 0, 1, 1, scale * 0.6, 41, grow, topLeftRadius, palette, safeZones);
+  drawCornerFrost(
+    ctx,
+    width,
+    0,
+    -1,
+    1,
+    scale * 1.24,
+    7,
+    grow,
+    topRightRadius,
+    palette,
+    safeZones,
+    textRetreatZones,
+  );
+  drawCornerFrost(
+    ctx,
+    0,
+    height,
+    1,
+    -1,
+    scale * 0.74,
+    23,
+    grow,
+    bottomLeftRadius,
+    palette,
+    safeZones,
+    textRetreatZones,
+  );
+  drawCornerFrost(
+    ctx,
+    0,
+    0,
+    1,
+    1,
+    scale * 0.6,
+    41,
+    grow,
+    topLeftRadius,
+    palette,
+    safeZones,
+    textRetreatZones,
+  );
   drawCornerFrost(
     ctx,
     width,
@@ -1158,6 +1635,7 @@ export function drawCardFrost({
     bottomRightRadius,
     palette,
     safeZones,
+    textRetreatZones,
   );
   drawTopInnerRime(
     ctx,
@@ -1167,12 +1645,18 @@ export function drawCardFrost({
     palette,
     pileHeights,
     safeZones,
+    textRetreatZones,
   );
 
   // Finishing continuous C1/C2 smoothstep safety fallback guarantees zero alpha strictly inside
-  // interactive controls, focus rings, labels, attachments, and prompt text with no hard cliff.
+  // structural controls, badges, and attachments with no hard cliff.
   if (safeZones && safeZones.length > 0) {
     punchOutSafeZones(ctx, safeZones, 10);
+  }
+  // Subtle local C1 feather strictly over eased typed text/caret rects so letters stay crisp
+  // without perturbing unrelated corners or leaving hard rectangular cutouts.
+  if (textRetreatZones && textRetreatZones.length > 0) {
+    softClearEasedTextZones(ctx, textRetreatZones, 7);
   }
 }
 
@@ -1303,9 +1787,9 @@ export function drawSnowman(
   const isBlinking = nowSec % sm.blinkPeriod > sm.blinkPeriod - 0.14;
 
   ctx.save();
-  // Sink lower snowball ~28% into the cradling mound so the snowman physically sits in the snow.
-  ctx.translate(sm.x, baseY + 5.2 * sc);
-  ctx.rotate(sm.lean + Math.sin(nowSec * 1.1 + sm.phase) * 0.012);
+  // Sink lower snowball ~28% into the cradling mound using final scale so the base never bobs during pop-in.
+  ctx.translate(sm.x, baseY + 5.2 * sm.scale);
+  ctx.rotate(sm.lean);
   ctx.scale(sc, sc);
 
   // Soft contact shadow nestled right inside the snow cradle.
@@ -1470,7 +1954,7 @@ function drawSnowmanFrontCollar(
   const sc = sm.scale * popScale;
 
   ctx.save();
-  ctx.translate(sm.x, baseY + 5.2 * sc);
+  ctx.translate(sm.x, baseY + 5.2 * sm.scale);
   ctx.scale(sc, sc);
   ctx.fillStyle = grad;
   ctx.beginPath();
@@ -1591,7 +2075,10 @@ export function createSnowEngine(): SnowEngine {
     for (let i = 0; i < len; i++) {
       const taper = cornerTaper(i, len);
       const wave =
-        0.72 + 0.16 * Math.sin(i * 0.045 + 1) + 0.08 * Math.sin(i * 0.13 + 4) + 0.04 * Math.sin(i * 0.31);
+        0.72 +
+        0.16 * Math.sin(i * 0.045 + 1) +
+        0.08 * Math.sin(i * 0.13 + 4) +
+        0.04 * Math.sin(i * 0.31);
       heightTarget[i] = Math.max(0.3, amp * wave) * taper;
     }
   }
@@ -1608,7 +2095,14 @@ export function createSnowEngine(): SnowEngine {
     return f;
   }
 
-  function emitPuffAt(x: number, y: number, count: number, speedX = 46, speedY = 30, biasX = 0): void {
+  function emitPuffAt(
+    x: number,
+    y: number,
+    count: number,
+    speedX = 46,
+    speedY = 30,
+    biasX = 0,
+  ): void {
     for (let i = 0; i < count; i++) {
       puffs.push({
         x,
@@ -1656,6 +2150,13 @@ export function createSnowEngine(): SnowEngine {
     }
   }
 
+  function getSnowmanBaseY(sm: Snowman): number {
+    const len = heightCur.length;
+    if (len === 0) return ridge.y;
+    const idx = Math.max(0, Math.min(len - 1, Math.round(sm.localX)));
+    return ridge.y + (cornerDrop[idx] ?? 0) - sm.groundHeight;
+  }
+
   function spawnSnowman(localX: number, nowSec: number): Snowman | null {
     const len = heightCur.length;
     if (len <= edgePad * 2 || snowmen.length >= MAX_SNOWMEN) return null;
@@ -1663,11 +2164,12 @@ export function createSnowEngine(): SnowEngine {
     if (overlapsReservedSpan(cx, 18)) return null;
     if (snowmen.some((sm) => Math.abs(sm.localX - cx) < SNOWMAN_MIN_SPACING)) return null;
 
-    // Absorb peak excess snow into a rounded cradling mound (~9px) beneath the snowman.
+    // Absorb peak excess snow into a rounded, fixed-height cradling mound beneath the snowman.
+    const groundHeight = 9.5 * cornerTaper(cx, len);
     for (let dx = -18; dx <= 18; dx++) {
       const xi = cx + dx;
       if (xi >= edgePad && xi < len - edgePad) {
-        const mound = 9.5 * Math.exp((-dx * dx) / 160) * cornerTaper(xi, len);
+        const mound = groundHeight * Math.exp((-dx * dx) / 160);
         const cur = heightCur[xi] ?? 0;
         const tgt = heightTarget[xi] ?? 0;
         const capped = Math.min(cur, Math.max(tgt, mound));
@@ -1681,9 +2183,10 @@ export function createSnowEngine(): SnowEngine {
       id: idx,
       localX: cx,
       x: ridge.x + cx,
+      groundHeight,
       hat: idx % 2 === 0 ? "tophat" : "beanie",
       scarfColor: SCARF_COLORS[idx % SCARF_COLORS.length] ?? DEFAULT_SCARF_COLOR,
-      lean: (rng() - 0.5) * 0.12,
+      lean: 0,
       scale: 0.92 + rng() * 0.16,
       bornAt: nowSec,
       waveTimer: 0.9,
@@ -1691,7 +2194,7 @@ export function createSnowEngine(): SnowEngine {
       blinkPeriod: 3.4 + rng() * 2.2,
     };
     snowmen.push(sm);
-    const baseY = ridge.y + (cornerDrop[cx] ?? 0) - (heightCur[cx] ?? 0);
+    const baseY = getSnowmanBaseY(sm);
     emitPuffAt(ridge.x + cx, baseY - 12, 14, 72, 42, 0);
     if (onPileChanged) onPileChanged(heightCur);
     return sm;
@@ -1737,7 +2240,7 @@ export function createSnowEngine(): SnowEngine {
     const len = heightCur.length;
     if (len === 0) return;
     const cx = Math.max(edgePad, Math.min(len - edgePad - 1, Math.round(sm.localX)));
-    const baseY = ridge.y + (cornerDrop[cx] ?? 0) - (heightCur[cx] ?? 0);
+    const baseY = getSnowmanBaseY(sm);
     const dir = vx >= 0 ? 1 : -1;
     const speed = Math.hypot(vx, vy);
     const launchVx = dir * Math.max(70, Math.min(240, speed * 0.42));
@@ -1745,7 +2248,14 @@ export function createSnowEngine(): SnowEngine {
     const sc = sm.scale;
 
     // Directional powder puffs launched along the flick vector.
-    emitPuffAt(ridge.x + cx, baseY - 14, 18, 64, 38, dir * Math.min(110, Math.max(38, speed * 0.22)));
+    emitPuffAt(
+      ridge.x + cx,
+      baseY - 14,
+      18,
+      64,
+      38,
+      dir * Math.min(110, Math.max(38, speed * 0.22)),
+    );
 
     // Tumbling debris: 3 snowballs + hat + scarf ribbon spinning with gravity over ~0.6s.
     const anchorY = baseY + 5.2 * sc;
@@ -1837,10 +2347,7 @@ export function createSnowEngine(): SnowEngine {
     if (onPileChanged) onPileChanged(heightCur);
   }
 
-  function traceDriftPolygon(
-    target: Path2D | CanvasRenderingContext2D,
-    len: number,
-  ): void {
+  function traceDriftPolygon(target: Path2D | CanvasRenderingContext2D, len: number): void {
     target.moveTo(ridge.x + edgePad, ridge.y + (cornerDrop[edgePad] ?? 0) + 0.6);
     for (let i = edgePad; i < len - edgePad; i++) {
       target.lineTo(ridge.x + i, ridge.y + (cornerDrop[i] ?? 0) - (heightCur[i] ?? 0));
@@ -1898,7 +2405,10 @@ export function createSnowEngine(): SnowEngine {
           const taper = cornerTaper(i, rw);
           if (oldLen > 2 && !rChanged) {
             const oi = Math.min(oldLen - 1, Math.round((i / Math.max(1, rw - 1)) * (oldLen - 1)));
-            heightCur[i] = Math.min(MAX_PILE_HEIGHT * taper, Math.max(0.3 * taper, oldCur[oi] ?? 0));
+            heightCur[i] = Math.min(
+              MAX_PILE_HEIGHT * taper,
+              Math.max(0.3 * taper, oldCur[oi] ?? 0),
+            );
           } else {
             heightCur[i] = heightTarget[i] ?? 0;
           }
@@ -1923,9 +2433,7 @@ export function createSnowEngine(): SnowEngine {
       pathDirty = true;
       if (flakes.length === 0 && W > 0 && H > 0) {
         for (let i = 0; i < 48; i++) {
-          flakes.push(
-            resetFlake({ x: 0, y: 0, vx: 0, vy: 0, r: 0, a: 0, sw: 0, ph: 0 }, false),
-          );
+          flakes.push(resetFlake({ x: 0, y: 0, vx: 0, vy: 0, r: 0, a: 0, sw: 0, ph: 0 }, false));
         }
       }
     },
@@ -2021,8 +2529,7 @@ export function createSnowEngine(): SnowEngine {
       for (let i = snowmen.length - 1; i >= 0; i--) {
         const sm = snowmen[i];
         if (!sm) continue;
-        const smIdx = Math.max(0, Math.min(len - 1, Math.round(sm.localX)));
-        const smBaseY = ridge.y + (cornerDrop[smIdx] ?? 0) - (heightCur[smIdx] ?? 0);
+        const smBaseY = getSnowmanBaseY(sm);
         const hitCenterY = smBaseY - 16 * sm.scale;
         let waved = false;
         let knocked = false;
@@ -2035,11 +2542,7 @@ export function createSnowEngine(): SnowEngine {
           if (distX < 28 && distY < 28) {
             waved = true;
           }
-          if (
-            emaSpeed >= SNOWMAN_KNOCK_SPEED &&
-            distX < 15 * sm.scale &&
-            distY < 20 * sm.scale
-          ) {
+          if (emaSpeed >= SNOWMAN_KNOCK_SPEED && distX < 15 * sm.scale && distY < 20 * sm.scale) {
             knocked = true;
             break;
           }
@@ -2078,7 +2581,9 @@ export function createSnowEngine(): SnowEngine {
 
         if (clearW > 0.01) {
           // Medium/fast sweep: clear snow right down through base layer (0px), zero buildup.
-          const clearStrength = clamp01((isDragging ? 0.92 : 0.78) * (0.45 + 0.55 * clearW) * clearW);
+          const clearStrength = clamp01(
+            (isDragging ? 0.92 : 0.78) * (0.45 + 0.55 * clearW) * clearW,
+          );
           let removed = 0;
           for (let off = -clearR; off <= clearR; off++) {
             const xi = rx + off;
@@ -2166,10 +2671,15 @@ export function createSnowEngine(): SnowEngine {
           const sprayCount = isFastClear
             ? Math.min(8, Math.max(4, Math.round(emaSpeed / 90)))
             : Math.min(4, Math.max(1, Math.round(emaSpeed / 45)));
-          const biasX = isFastClear
-            ? Math.max(-140, Math.min(140, emaVx * 0.24))
-            : dir * 18;
-          emitPuffAt(sprayX, sprayY, sprayCount, isFastClear ? 48 : 26, isFastClear ? 34 : 18, biasX);
+          const biasX = isFastClear ? Math.max(-140, Math.min(140, emaVx * 0.24)) : dir * 18;
+          emitPuffAt(
+            sprayX,
+            sprayY,
+            sprayCount,
+            isFastClear ? 48 : 26,
+            isFastClear ? 34 : 18,
+            biasX,
+          );
         }
         if (onPileChanged) onPileChanged(heightCur);
       }
@@ -2288,8 +2798,18 @@ export function createSnowEngine(): SnowEngine {
               changed = true;
             }
           } else if (idleLong && cur > tgt + 2.4) {
-            heightCur[i] = cur + (tgt + 2.4 - cur) * settleK;
-            changed = true;
+            let moundFloor = tgt + 2.4;
+            for (const sm of snowmen) {
+              const dx = i - sm.localX;
+              if (Math.abs(dx) <= 18) {
+                const floor = sm.groundHeight * Math.exp((-dx * dx) / 160);
+                if (floor > moundFloor) moundFloor = floor;
+              }
+            }
+            if (cur > moundFloor) {
+              heightCur[i] = cur + (moundFloor - cur) * settleK;
+              changed = true;
+            }
           }
         }
         if (changed) pathDirty = true;
@@ -2318,10 +2838,15 @@ export function createSnowEngine(): SnowEngine {
                   const cur = heightCur[xi] ?? 0;
                   const tgt = heightTarget[xi] ?? 0;
                   const deficit = cur < tgt;
-                  const cap = MAX_PILE_HEIGHT * cornerTaper(xi, len);
+                  let cap = MAX_PILE_HEIGHT * cornerTaper(xi, len);
+                  for (const sm of snowmen) {
+                    if (Math.abs(xi - sm.localX) <= 14) {
+                      cap = Math.min(cap, Math.max(cur, sm.groundHeight + 0.8));
+                    }
+                  }
                   const gain = (deficit ? 0.52 : 0.14) * f.r * Math.exp((-dx * dx) / 8);
                   const nextH = deficit
-                    ? Math.min(tgt, cur + gain)
+                    ? Math.min(Math.max(cur, Math.min(tgt, cap)), cur + gain)
                     : Math.min(cap, cur + gain);
                   if (nextH > cur) {
                     heightCur[xi] = nextH;
@@ -2373,12 +2898,10 @@ export function createSnowEngine(): SnowEngine {
         onBeforeFrontDrift(ctx, ridge, heightCur, cornerDrop, nowSec, palette);
       }
 
-      // Standing snowmen nestled behind the front lip of the snowdrift.
+      // Standing snowmen nestled behind the front lip of the snowdrift at locked ground height.
       for (const sm of snowmen) {
         if (dt > 0 && sm.waveTimer > 0) sm.waveTimer = Math.max(0, sm.waveTimer - dt);
-        const idx = Math.max(0, Math.min(len - 1, Math.round(sm.localX)));
-        const baseY = ridge.y + (cornerDrop[idx] ?? 0) - (heightCur[idx] ?? 0);
-        drawSnowman(ctx, sm, baseY, nowSec, palette);
+        drawSnowman(ctx, sm, getSnowmanBaseY(sm), nowSec, palette);
       }
 
       // Snowdrift gradient
@@ -2399,7 +2922,10 @@ export function createSnowEngine(): SnowEngine {
         ctx.save();
         // Subtle sunlit top rim line along the crest
         ctx.beginPath();
-        ctx.moveTo(ridge.x + edgePad, ridge.y + (cornerDrop[edgePad] ?? 0) - (heightCur[edgePad] ?? 0));
+        ctx.moveTo(
+          ridge.x + edgePad,
+          ridge.y + (cornerDrop[edgePad] ?? 0) - (heightCur[edgePad] ?? 0),
+        );
         for (let i = edgePad + 2; i < len - edgePad; i += 2) {
           ctx.lineTo(ridge.x + i, ridge.y + (cornerDrop[i] ?? 0) - (heightCur[i] ?? 0) + 0.4);
         }
@@ -2412,7 +2938,10 @@ export function createSnowEngine(): SnowEngine {
         const spanW = len - edgePad * 2;
         if (spanW > 20) {
           for (const gf of DRIFT_GRAIN_LUT) {
-            const xi = Math.min(len - edgePad - 1, Math.max(edgePad, Math.round(edgePad + gf.u * spanW)));
+            const xi = Math.min(
+              len - edgePad - 1,
+              Math.max(edgePad, Math.round(edgePad + gf.u * spanW)),
+            );
             const h = heightCur[xi] ?? 0;
             if (h < 2.2) continue;
             const yTop = ridge.y + (cornerDrop[xi] ?? 0) - h;
@@ -2453,11 +2982,9 @@ export function createSnowEngine(): SnowEngine {
       }
       drawGrainAndRim();
 
-      // Front snow collar/cradle over each snowman's lower ~25% so it physically sits in the snow.
+      // Front snow collar/cradle over each snowman's lower ~25% at the same locked ground height.
       for (const sm of snowmen) {
-        const idx = Math.max(0, Math.min(len - 1, Math.round(sm.localX)));
-        const baseY = ridge.y + (cornerDrop[idx] ?? 0) - (heightCur[idx] ?? 0);
-        drawSnowmanFrontCollar(ctx, sm, baseY, grad, palette, nowSec);
+        drawSnowmanFrontCollar(ctx, sm, getSnowmanBaseY(sm), grad, palette, nowSec);
       }
 
       // Tumbling snowman debris (gravity + spin + fade over ~0.6s)

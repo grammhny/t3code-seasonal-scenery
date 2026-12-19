@@ -5,6 +5,7 @@ import { observeResize } from "~/lib/observeResize";
 
 import {
   type SafeZoneRect,
+  measureComposerFrostLayout,
   measureComposerSafeZones,
   serializeSafeZones,
 } from "./safeZoneGeometry";
@@ -30,6 +31,7 @@ import {
   SNOW_DARK,
   SNOW_LIGHT,
   createSnowEngine,
+  createTextRetreatField,
   drawCardFrost,
   frostGrowForLen,
 } from "./winterSceneryEngine";
@@ -76,7 +78,15 @@ function sizeCanvasHiDpi(
   return ctx;
 }
 
-function parseRadius(style: CSSStyleDeclaration, prop: "borderTopLeftRadius" | "borderTopRightRadius" | "borderBottomLeftRadius" | "borderBottomRightRadius", fallback = 16): number {
+function parseRadius(
+  style: CSSStyleDeclaration,
+  prop:
+    | "borderTopLeftRadius"
+    | "borderTopRightRadius"
+    | "borderBottomLeftRadius"
+    | "borderBottomRightRadius",
+  fallback = 16,
+): number {
   const v = Number.parseFloat(style[prop]);
   return Number.isFinite(v) && v > 0 ? v : fallback;
 }
@@ -184,6 +194,7 @@ export function WinterSceneryHost() {
 
     const snowEngine = createSnowEngine();
     snowEngine.setContextFraction(DEFAULT_CONTEXT_FRACTION, { snap: true });
+    const textRetreatField = createTextRetreatField();
 
     const ensureSeasonalEngine = (season: NonWinterSeasonId): SeasonalSkyEngine => {
       if (seasonalEngine && seasonalEngine.season === season) return seasonalEngine;
@@ -234,6 +245,7 @@ export function WinterSceneryHost() {
     let stopBodyResizeObserve: (() => void) | null = null;
     let safeZones: SafeZoneRect[] = [];
     let safeZonesKey = "";
+    let hadInitializedTextField = false;
     let pileVersion = 0;
     let lastFrostSig = "";
     let safeZoneRaf = 0;
@@ -297,11 +309,36 @@ export function WinterSceneryHost() {
 
     const recomputeSafeZones = (): boolean => {
       if (!activeCard || !activeCard.isConnected) {
-        if (safeZonesKey === "") return false;
+        const had = safeZonesKey !== "" || textRetreatField.getSignature() !== "";
         safeZones = [];
         safeZonesKey = "";
-        return true;
+        hadInitializedTextField = false;
+        textRetreatField.reset();
+        return had;
       }
+      if (activeSeason === "winter") {
+        const layout = measureComposerFrostLayout(activeCard);
+        const nextKey = serializeSafeZones(layout.structuralZones);
+        const structuralChanged = nextKey !== safeZonesKey;
+        if (structuralChanged) {
+          safeZones = layout.structuralZones;
+          safeZonesKey = nextKey;
+        }
+        const prevTextSig = textRetreatField.getSignature();
+        const activeTextZones =
+          layout.typedTextZones.length > 0 ? layout.typedTextZones : layout.placeholderZones;
+        const activeCaret = layout.typedTextZones.length > 0 ? layout.caretZone : null;
+        textRetreatField.setTargets(activeTextZones, activeCaret, {
+          snap: !hadInitializedTextField,
+        });
+        hadInitializedTextField = true;
+        const textAnimating = textRetreatField.isAnimating();
+        const textSigChanged = textRetreatField.getSignature() !== prevTextSig;
+        if (textAnimating) kickFrost();
+        return structuralChanged || textSigChanged;
+      }
+      hadInitializedTextField = false;
+      textRetreatField.reset();
       const next = measureComposerSafeZones(activeCard);
       const nextKey = serializeSafeZones(next);
       if (nextKey === safeZonesKey) return false;
@@ -320,7 +357,8 @@ export function WinterSceneryHost() {
         force = true;
       }
       const grow = reducedMotion ? 1 : frostGrowCur;
-      const sig = `${activeSeason}|${activeSeason === "winter" ? activeWinterVariation : ""}|${frostW}x${frostH}@${frostDpr}|${grow.toFixed(3)}|${isDark ? 1 : 0}|${frostRTL},${frostRTR},${frostRBL},${frostRBR}|${activeSeason === "winter" ? pileVersion : 0}|${safeZonesKey}`;
+      const textSig = activeSeason === "winter" ? textRetreatField.getSignature() : "";
+      const sig = `${activeSeason}|${activeSeason === "winter" ? activeWinterVariation : ""}|${frostW}x${frostH}@${frostDpr}|${grow.toFixed(3)}|${isDark ? 1 : 0}|${frostRTL},${frostRTR},${frostRBL},${frostRBR}|${activeSeason === "winter" ? pileVersion : 0}|${safeZonesKey}|${textSig}`;
       if (!force && sig === lastFrostSig) return;
       lastFrostSig = sig;
       clearHiDpi(frostCtx, frostDpr);
@@ -337,6 +375,7 @@ export function WinterSceneryHost() {
           palette: isDark ? FROST_DARK : FROST_LIGHT,
           pileHeights: snowEngine.getPileHeights(),
           safeZones,
+          textRetreatZones: textRetreatField.getActiveZones(),
         });
       } else {
         drawSeasonalCardFrame(activeSeason, {
@@ -413,13 +452,19 @@ export function WinterSceneryHost() {
       const dt = frostLastTs > 0 ? Math.min(0.05, (ts - frostLastTs) / 1000) : 0.016;
       frostLastTs = ts;
       const diff = frostGrowTarget - frostGrowCur;
+      let keepGoing = false;
       if (Math.abs(diff) > 0.003) {
         frostGrowCur += diff * Math.min(1, dt * (diff > 0 ? 1.1 : 3.4));
-        drawFrostFrame();
-        frostRaf = window.requestAnimationFrame(stepFrost);
+        keepGoing = true;
       } else if (frostGrowCur !== frostGrowTarget) {
         frostGrowCur = frostGrowTarget;
-        drawFrostFrame();
+      }
+      const textStepped = activeSeason === "winter" && textRetreatField.step(dt);
+      if (textStepped) keepGoing = true;
+      drawFrostFrame();
+      if (keepGoing) {
+        frostRaf = window.requestAnimationFrame(stepFrost);
+      } else {
         frostLastTs = 0;
       }
     };
@@ -429,12 +474,20 @@ export function WinterSceneryHost() {
       if (reducedMotion) {
         frostCanvas.style.transition = "opacity 220ms ease";
         frostCanvas.style.opacity = frostGrowTarget.toFixed(3);
+        if (activeSeason === "winter") {
+          textRetreatField.step(0.05);
+        }
         drawFrostFrame();
         return;
       }
       frostCanvas.style.transition = "";
       frostCanvas.style.opacity = "1";
-      if (!frostRaf && !document.hidden && Math.abs(frostGrowTarget - frostGrowCur) > 0.003) {
+      const needsTextStep = activeSeason === "winter" && textRetreatField.isAnimating();
+      if (
+        !frostRaf &&
+        !document.hidden &&
+        (Math.abs(frostGrowTarget - frostGrowCur) > 0.003 || needsTextStep)
+      ) {
         frostLastTs = 0;
         frostRaf = window.requestAnimationFrame(stepFrost);
       }
@@ -764,14 +817,15 @@ export function WinterSceneryHost() {
       const len = readEditorLen(activeEditor);
       const prev = lastTextLen;
       lastTextLen = len;
-      frostGrowTarget = frostGrowForLen(len);
+      frostGrowTarget = activeSeason === "winter" ? 1 : frostGrowForLen(len);
       if (recomputeSafeZones()) {
         drawFrostFrame();
       }
       kickFrost();
       if (!reducedMotion && !document.hidden) {
         const now = performance.now();
-        const activeEngine = activeSeason === "winter" ? snowEngine : ensureSeasonalEngine(activeSeason);
+        const activeEngine =
+          activeSeason === "winter" ? snowEngine : ensureSeasonalEngine(activeSeason);
         if (len === 0 && prev >= 2) {
           activeEngine.puff(22, 0.04);
           kickSnow();
@@ -800,7 +854,7 @@ export function WinterSceneryHost() {
       activeEditor = ed;
       if (!ed) return;
       lastTextLen = readEditorLen(ed);
-      frostGrowTarget = frostGrowForLen(lastTextLen);
+      frostGrowTarget = activeSeason === "winter" ? 1 : frostGrowForLen(lastTextLen);
       const handler = (): void => onEditorInput();
       const keyHandler = (e: KeyboardEvent): void => {
         if (e.key === "Enter" && !e.shiftKey) {
@@ -855,6 +909,8 @@ export function WinterSceneryHost() {
       observedBody = null;
       safeZones = [];
       safeZonesKey = "";
+      hadInitializedTextField = false;
+      textRetreatField.reset();
       lastFrostSig = "";
       if (frostRoot) {
         frostRoot.remove();
@@ -970,7 +1026,8 @@ export function WinterSceneryHost() {
       if (overSky && (dx !== 0 || dy !== 0)) {
         const localX = e.clientX - (r.left - SIDE_PAD);
         const localY = e.clientY - topY;
-        const activeEngine = activeSeason === "winter" ? snowEngine : ensureSeasonalEngine(activeSeason);
+        const activeEngine =
+          activeSeason === "winter" ? snowEngine : ensureSeasonalEngine(activeSeason);
         const touched = activeEngine.handlePointerMove(
           localX,
           localY,
@@ -1016,6 +1073,8 @@ export function WinterSceneryHost() {
         closeMenu();
         resetPointerState();
         snowEngine.clearPuffs();
+        hadInitializedTextField = false;
+        textRetreatField.reset();
         if (seasonalEngine) {
           seasonalEngine.clearPuffs();
           seasonalEngine.resetPointerTracking();
@@ -1026,13 +1085,18 @@ export function WinterSceneryHost() {
       }
       if (activeSeason === "winter") {
         syncWinterReservedSpans();
+        frostGrowTarget = 1;
+      } else {
+        frostGrowTarget = frostGrowForLen(lastTextLen);
       }
       updateSeasonDatasetAttrs();
       frostGrowCur = frostGrowTarget;
       if (activeCard) {
+        recomputeSafeZones();
         drawFrostFrame(true);
         drawSnowStatic();
         kickSnow();
+        kickFrost();
       }
     });
 
@@ -1068,8 +1132,16 @@ export function WinterSceneryHost() {
       attributeFilter: ["class", "style", "data-theme", "data-theme-id"],
     });
 
+    const onSelectionChange = (): void => {
+      if (disposed || activeSeason !== "winter" || !activeEditor) return;
+      const sel = window.getSelection?.();
+      if (!sel || !sel.anchorNode || !activeEditor.contains(sel.anchorNode)) return;
+      scheduleSafeZoneRefresh();
+    };
+
     window.addEventListener("resize", scheduleSync, { passive: true });
     document.addEventListener("scroll", scheduleSync, { capture: true, passive: true });
+    document.addEventListener("selectionchange", onSelectionChange, { passive: true });
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", resetPointerState, { passive: true });
     window.addEventListener("pointerup", resetPointerState, { passive: true });
@@ -1108,6 +1180,7 @@ export function WinterSceneryHost() {
       unsubscribeActions();
       window.removeEventListener("resize", scheduleSync);
       document.removeEventListener("scroll", scheduleSync, { capture: true });
+      document.removeEventListener("selectionchange", onSelectionChange);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", resetPointerState);
       window.removeEventListener("pointerup", resetPointerState);

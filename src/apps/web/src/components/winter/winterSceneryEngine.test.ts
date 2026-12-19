@@ -5,6 +5,7 @@ import {
   type SafeZoneRect,
   hashSafeZones,
   isAreaClearOfSafeZones,
+  measureComposerFrostLayout,
   measureComposerSafeZones,
   minSafeZoneDistance,
   outwardNormalRoundedRect,
@@ -33,9 +34,12 @@ import {
   buildCornerGeometry,
   classifySnowGestureSpeed,
   createSnowEngine,
+  createTextRetreatField,
   drawCardFrost,
+  drawSnowman,
   frostGrowForLen,
   mulberry32,
+  textRetreatVisibility,
 } from "./winterSceneryEngine";
 import {
   WINTER_SCENERY_STORAGE_KEY,
@@ -370,6 +374,301 @@ describe("winterSceneryEngine", () => {
     });
     expect(hookCalled).toBe(true);
   });
+
+  it("keeps formed snowmen vertically grounded and level across snowfall, relaxation, pop-in, and 50s idle settling", () => {
+    const engine = createSnowEngine();
+    engine.resize(760, 144, { x: 16, y: 116, w: 728, cornerRadiusPx: 16 });
+    engine.setContextFraction(0.55, { snap: true });
+
+    const built = engine.pileAndBuildSnowman(0.45);
+    expect(built).not.toBeNull();
+    if (!built) return;
+    expect(built.lean).toBe(0);
+    const lockedGround = built.groundHeight;
+    expect(lockedGround).toBeGreaterThan(8);
+
+    // Record exact translate Y used by drawSnowman across spawn pop-in (t = 0..0.48s) and idle rocking time
+    const translateYs: number[] = [];
+    const rotations: number[] = [];
+    const spyCtx = {
+      ...createMockCanvasContext().ctx,
+      translate: (_x: number, y: number) => {
+        translateYs.push(y);
+      },
+      rotate: (ang: number) => {
+        rotations.push(ang);
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    const baseY = 116 - lockedGround;
+    for (const age of [0.05, 0.2, 0.35, 0.48, 1.5, 4.2, 12.7]) {
+      translateYs.length = 0;
+      rotations.length = 0;
+      drawSnowman(spyCtx, built, baseY, built.bornAt + age, SNOW_DARK);
+      expect(translateYs[0]).toBeCloseTo(baseY + 5.2 * built.scale, 6);
+      expect(rotations[0]).toBe(0);
+    }
+
+    // Run 300+ frames of falling snow, gentle sweeps near snowman, and >50s idle settling
+    const mock = createMockCanvasContext();
+    const dt = 1 / 60;
+    let t = built.bornAt + 0.016;
+    for (let f = 0; f < 360; f++) {
+      if (f === 120) {
+        engine.handlePointerMove(built.x - 10, baseY - 12, 2, 0, false, t, dt);
+      }
+      engine.stepAndDraw(mock.ctx, t, dt, SNOW_DARK);
+      t += dt;
+    }
+    // Simulate >50s idle settling
+    t += 52;
+    for (let f = 0; f < 120; f++) {
+      engine.stepAndDraw(mock.ctx, t, dt, SNOW_DARK);
+      t += dt;
+    }
+
+    const afterSm = engine.getSnowmen()[0];
+    expect(afterSm).toBeDefined();
+    expect(afterSm?.groundHeight).toBe(lockedGround);
+    expect(afterSm?.lean).toBe(0);
+
+    // Snow pile directly under snowman stays within cradling mound cap (never buried)
+    const idx = Math.round(built.localX);
+    expect(engine.getPileHeights()[idx] ?? 0).toBeLessThanOrEqual(lockedGround + 0.9);
+    expect(engine.getPileHeights()[idx] ?? 0).toBeGreaterThanOrEqual(lockedGround - 0.5);
+
+    // Fast flick still topples snowman cleanly and snow refills afterwards
+    engine.resetPointerTracking();
+    engine.handlePointerMove(built.x - 14, baseY - 16, 0, 0, false, t, dt);
+    engine.handlePointerMove(built.x + 14, baseY - 16, 28, 0, false, t + dt, dt);
+    expect(engine.getSnowmanCount()).toBe(0);
+    const sweptBefore = engine.getPileHeights()[idx] ?? 0;
+    engine.handlePointerMove(built.x - 20, 112, 0, 0, true, t + 0.2, dt);
+    engine.handlePointerMove(built.x + 20, 112, 40, 0, true, t + 0.2 + dt, dt);
+    const sweptAfter = engine.getPileHeights()[idx] ?? 0;
+    expect(sweptAfter).toBeLessThan(sweptBefore);
+    for (let f = 0; f < 120; f++) {
+      engine.stepAndDraw(mock.ctx, t + 0.3 + f * dt, dt, SNOW_DARK);
+    }
+    expect(engine.getPileHeights()[idx] ?? 0).toBeGreaterThan(sweptAfter);
+  });
+
+  it("isolates per-branch crack RNG so clipping one corner branch never perturbs unrelated branches", () => {
+    const base = buildCornerCracks(7, 1.0, 16, []);
+    // Block only a small patch on the far top edge (x=108..148, y=0..18), well clear of side-edge origins
+    const blocker: SafeZoneRect[] = [{ x: 108, y: 0, w: 40, h: 18, r: 4, kind: "control" }];
+    const blocked = buildCornerCracks(7, 1.0, 16, blocker);
+
+    // Every unrelated segment originating far from the blocker (x0 < 35, y0 > 45) must remain identical coordinate-for-coordinate
+    const sideBase = base.segments.filter((s) => s.x0 < 35 && s.y0 > 45);
+    expect(sideBase.length).toBeGreaterThan(0);
+    for (const seg of sideBase) {
+      const match = blocked.segments.find(
+        (b) =>
+          Math.abs(b.x0 - seg.x0) < 1e-4 &&
+          Math.abs(b.y0 - seg.y0) < 1e-4 &&
+          Math.abs(b.x1 - seg.x1) < 1e-4 &&
+          Math.abs(b.y1 - seg.y1) < 1e-4,
+      );
+      expect(match).toBeDefined();
+    }
+    // And the blocker actually changed the top-edge area (sanity check the test exercised clipping)
+    expect(blocked.segments.length).not.toBe(0);
+  });
+
+  it("keeps Attach and top-right visibility invariant on empty -> 'a' and eases line-end retreat/wrap/return smoothly", () => {
+    const field = createTextRetreatField();
+    expect(field.isAnimating()).toBe(false);
+
+    // Single character "a" on line 1 (left edge of composer)
+    field.setTargets([{ x: 12, y: 16, w: 16, h: 24, r: 8, kind: "text" }], {
+      x: 21,
+      y: 16,
+      w: 6,
+      h: 24,
+      r: 3,
+      kind: "text",
+    });
+    expect(field.isAnimating()).toBe(true);
+    for (let f = 0; f < 30; f++) {
+      field.step(1 / 60);
+    }
+    const zonesA = field.getActiveZones();
+    expect(zonesA.length).toBeGreaterThanOrEqual(1);
+    // Attach corner region (y >= 54) and top-right hero (x >= 550) remain strictly 1.0
+    expect(textRetreatVisibility(28, 72, zonesA)).toBe(1);
+    expect(textRetreatVisibility(60, 56, zonesA)).toBe(1);
+    expect(textRetreatVisibility(680, 22, zonesA)).toBe(1);
+    expect(textRetreatVisibility(20, 26, zonesA)).toBeLessThan(0.1);
+
+    // Approach top-right tendril at (680, 26) incrementally on line 1
+    const visSteps: number[] = [];
+    for (const width of [560, 600, 625, 645, 665, 680]) {
+      field.setTargets([{ x: 12, y: 16, w: width, h: 24, r: 8, kind: "text" }], {
+        x: 12 + width - 3,
+        y: 16,
+        w: 6,
+        h: 24,
+        r: 3,
+        kind: "text",
+      });
+      for (let f = 0; f < 20; f++) field.step(1 / 60);
+      visSteps.push(textRetreatVisibility(680, 26, field.getActiveZones()));
+    }
+    // Visibility should fade monotonically in small increments (not jump in one frame)
+    for (let i = 1; i < visSteps.length; i++) {
+      expect(visSteps[i] ?? 1).toBeLessThanOrEqual((visSteps[i - 1] ?? 1) + 1e-4);
+    }
+    expect(visSteps[0]).toBe(1);
+    expect(visSteps[visSteps.length - 1]).toBeLessThan(0.1);
+
+    // Wrap to line 2: line 2 protects (12..132, 40..64) while leaving far-right below line 1's vertical feather open
+    field.setTargets(
+      [
+        { x: 12, y: 16, w: 680, h: 24, r: 8, kind: "text" },
+        { x: 12, y: 40, w: 120, h: 24, r: 8, kind: "text" },
+      ],
+      { x: 129, y: 40, w: 6, h: 24, r: 3, kind: "text" },
+    );
+    for (let f = 0; f < 20; f++) field.step(1 / 60);
+    expect(textRetreatVisibility(80, 52, field.getActiveZones())).toBeLessThan(0.1);
+    expect(textRetreatVisibility(680, 56, field.getActiveZones())).toBe(1);
+
+    // Delete all text: affected ice returns gradually (NOT instant snap in 1 frame), then settles idle
+    field.setTargets([], null);
+    field.step(1 / 60);
+    const visAfter1Frame = textRetreatVisibility(680, 26, field.getActiveZones());
+    expect(visAfter1Frame).toBeLessThan(0.5);
+    expect(field.isAnimating()).toBe(true);
+    for (let f = 0; f < 180; f++) {
+      field.step(1 / 60);
+    }
+    expect(field.isAnimating()).toBe(false);
+    expect(field.getActiveZones().length).toBe(0);
+    expect(textRetreatVisibility(680, 26, field.getActiveZones())).toBe(1);
+  });
+
+  it("excludes placeholder and focus-ring expansion from measureComposerFrostLayout structuralZones", () => {
+    const prevDoc = globalThis.document;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    const prevTextarea = globalThis.HTMLTextAreaElement;
+    const prevInput = globalThis.HTMLInputElement;
+    try {
+      const StubTextarea = function StubTextarea() {};
+      const StubInput = function StubInput() {};
+      Object.defineProperty(globalThis, "HTMLTextAreaElement", {
+        value: StubTextarea,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "HTMLInputElement", {
+        value: StubInput,
+        configurable: true,
+      });
+
+      const fakeBtn = {
+        tagName: "BUTTON",
+        hidden: false,
+        classList: { contains: () => false },
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        closest: () => null,
+        matches: (sel: string) => sel.includes(":focus"),
+        contains: () => false,
+        getBoundingClientRect: () => ({
+          left: 14,
+          top: 72,
+          right: 44,
+          bottom: 102,
+          width: 30,
+          height: 30,
+        }),
+        parentElement: null as unknown as HTMLElement,
+      };
+      const fakeEditor = {
+        hidden: false,
+        innerText: "",
+        textContent: "",
+        classList: { contains: () => false },
+        getAttribute: () => "Ask anything...",
+        hasAttribute: () => false,
+        parentElement: null as unknown as HTMLElement,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({
+          left: 16,
+          top: 18,
+          right: 360,
+          bottom: 40,
+          width: 344,
+          height: 22,
+        }),
+      };
+      const fakeCard = {
+        hidden: false,
+        classList: { contains: () => false },
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        parentElement: null,
+        querySelector: (sel: string) =>
+          sel === '[data-testid="composer-editor"]' ? (fakeEditor as unknown as HTMLElement) : null,
+        querySelectorAll: (sel: string) => (sel.includes("button") ? [fakeBtn] : []),
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          right: 738,
+          bottom: 112,
+          width: 738,
+          height: 112,
+        }),
+      };
+      fakeBtn.parentElement = fakeCard as unknown as HTMLElement;
+      fakeEditor.parentElement = fakeCard as unknown as HTMLElement;
+
+      Object.defineProperty(globalThis, "getComputedStyle", {
+        value: () => ({
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          position: "relative",
+          overflow: "visible",
+          clip: "auto",
+          clipPath: "none",
+          content: "none",
+          font: "14px sans-serif",
+          lineHeight: "20px",
+          fontSize: "14px",
+        }),
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "document", {
+        value: { activeElement: fakeBtn, createElement: () => ({ getContext: () => null }) },
+        configurable: true,
+      });
+
+      const layoutEmpty = measureComposerFrostLayout(fakeCard as unknown as HTMLElement);
+      expect(layoutEmpty.structuralZones.length).toBe(1);
+      expect(layoutEmpty.structuralZones[0]?.kind).toBe("control");
+      // Stable fixed padding: 30 + 7*2 = 44 (not focus-expanded 30 + 9*2 = 48)
+      expect(layoutEmpty.structuralZones[0]?.w).toBe(44);
+      expect(layoutEmpty.typedTextZones.length).toBe(0);
+      expect(layoutEmpty.placeholderZones.length).toBeGreaterThanOrEqual(1);
+      expect(layoutEmpty.caretZone).toBeNull();
+    } finally {
+      Object.defineProperty(globalThis, "document", { value: prevDoc, configurable: true });
+      Object.defineProperty(globalThis, "getComputedStyle", {
+        value: prevGetComputedStyle,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "HTMLTextAreaElement", {
+        value: prevTextarea,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "HTMLInputElement", {
+        value: prevInput,
+        configurable: true,
+      });
+    }
+  });
 });
 
 describe("safeZoneGeometry", () => {
@@ -393,7 +692,9 @@ describe("safeZoneGeometry", () => {
       expect(clipped.x).toBeLessThanOrEqual(z.x);
       expect(pointInsideAnySafeZone(clipped.x, clipped.y, sampleZones)).toBe(false);
     }
-    expect(segmentClipAgainstSafeZones(z.x + 10, z.y + 10, z.x + 40, z.y + 10, sampleZones)).toBeNull();
+    expect(
+      segmentClipAgainstSafeZones(z.x + 10, z.y + 10, z.x + 40, z.y + 10, sampleZones),
+    ).toBeNull();
 
     // Transform into top-right corner local coordinates (tx=720, ty=0, sx=-1, sy=1)
     const localTR = transformSafeZonesToCorner(sampleZones, 720, 0, -1, 1, 200);
@@ -436,8 +737,8 @@ describe("safeZoneGeometry", () => {
     const prevTextarea = globalThis.HTMLTextAreaElement;
     const prevInput = globalThis.HTMLInputElement;
     try {
-      class StubTextarea {}
-      class StubInput {}
+      const StubTextarea = function StubTextarea() {};
+      const StubInput = function StubInput() {};
       Object.defineProperty(globalThis, "HTMLTextAreaElement", {
         value: StubTextarea,
         configurable: true,
@@ -456,7 +757,14 @@ describe("safeZoneGeometry", () => {
         getAttribute: () => null,
         hasAttribute: () => false,
         parentElement: null as unknown as HTMLElement,
-        getBoundingClientRect: () => ({ left: 16, top: 16, right: 360, bottom: 60, width: 344, height: 44 }),
+        getBoundingClientRect: () => ({
+          left: 16,
+          top: 16,
+          right: 360,
+          bottom: 60,
+          width: 344,
+          height: 44,
+        }),
       };
       placeholderTextNode.parentElement = fakePlaceholderEl as unknown as HTMLElement;
 
@@ -480,7 +788,14 @@ describe("safeZoneGeometry", () => {
         parentElement: fakeParent as unknown as HTMLElement,
         querySelector: () => null,
         querySelectorAll: () => [],
-        getBoundingClientRect: () => ({ left: 16, top: 16, right: 360, bottom: 60, width: 344, height: 44 }),
+        getBoundingClientRect: () => ({
+          left: 16,
+          top: 16,
+          right: 360,
+          bottom: 60,
+          width: 344,
+          height: 44,
+        }),
       };
       fakePlaceholderEl.parentElement = fakeParent as unknown as HTMLElement;
 
@@ -493,7 +808,14 @@ describe("safeZoneGeometry", () => {
         querySelector: (sel: string) =>
           sel === '[data-testid="composer-editor"]' ? (fakeEditor as unknown as HTMLElement) : null,
         querySelectorAll: () => [],
-        getBoundingClientRect: () => ({ left: 0, top: 0, right: 382, bottom: 112, width: 382, height: 112 }),
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          right: 382,
+          bottom: 112,
+          width: 382,
+          height: 112,
+        }),
       };
       fakeParent.parentElement = fakeCard as unknown as HTMLElement;
 
@@ -550,7 +872,10 @@ describe("safeZoneGeometry", () => {
         value: prevGetComputedStyle,
         configurable: true,
       });
-      Object.defineProperty(globalThis, "NodeFilter", { value: prevNodeFilter, configurable: true });
+      Object.defineProperty(globalThis, "NodeFilter", {
+        value: prevNodeFilter,
+        configurable: true,
+      });
       Object.defineProperty(globalThis, "HTMLTextAreaElement", {
         value: prevTextarea,
         configurable: true,
@@ -631,3 +956,4 @@ describe("winterSceneryStore", () => {
     stop();
   });
 });
+

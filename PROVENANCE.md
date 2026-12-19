@@ -6,6 +6,11 @@
   - Tag: `v0.1.17-nightly.20261218.6431`
   - Commit: `6da2eccc26c15a661ef1247c0630867f341a4308`
   - License: MIT (`Copyright (c) 2026 T3 Tools Inc.`) — exact copy in [UPSTREAM-LICENSE-T3.txt](UPSTREAM-LICENSE-T3.txt).
+- **Scenery v2.2.1 winter regression fix:**
+  - Updates only 4 winter files (`WinterSceneryHost.tsx`, `safeZoneGeometry.ts`, `winterSceneryEngine.ts`, `winterSceneryEngine.test.ts`; full 16-file patch diff `+12608 / -6` against `6da2eccc26c15a661ef1247c0630867f341a4308`, previous 12 files identical to `v2.2.0`).
+  - Fixes formed snowman vertical grounding/levelness (`groundHeight` locked, `lean: 0`, unified `getSnowmanBaseY(sm)`, capped snowfall landing height near standing snowmen) and decouples ice-crack generation from input state/text length/placeholder/focus (`measureComposerFrostLayout`, isolated per-branch RNG seeds, smooth `createTextRetreatField` + anisotropic `textRetreatVisibility` retreat and gradual return).
+  - `git apply --check patches/t3code-seasonal-scenery-v2.2.1.patch` passed with exit code `0` against a clean detached checkout of `6da2eccc26c15a661ef1247c0630867f341a4308`.
+  - Unit tests (`vp test run --project unit` on the exact sanitized `winterSceneryEngine.test.ts` and `seasonalStore.test.ts`): **32 / 32 passed** (`15` + `17`).
 - **Scenery v2.2 public release scope:**
   - Includes **only** the sanitized Seasonal Scenery v2.2 overlay (`apps/web/src/components/winter/`) and the 6 minimal upstream layout/mount integration diffs (`16` files, `+11385 / -6`).
   - v2.2 updates `seasonalEngines.ts` and `seasonalStore.test.ts` so Summer sand shoulders wipe cleanly with zero cliff blocks, Spring sprouts pastel daisies alongside falling cherry blossom petals (both wipeable and regrowing), and Fall maintains a continuous full-width accumulating maple/oak leaf layer with raking and scattering.
@@ -32,6 +37,7 @@ All screenshots and the MP4 in `media/` were captured directly from the pure Sce
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
+| `patches/t3code-seasonal-scenery-v2.2.1.patch` | 435,726 | `A7D73DD11ED6EAFC0D8472BB7AF4F407487663D2A044FF1D59AC9DF518A3943E` |
 | `patches/t3code-seasonal-scenery-v2.2.patch` | 396,758 | `31F4DF12BE1453A89B73B5D647B4C0B2E751A1C490FB02DE18C4E952D5A1068A` |
 | `UPSTREAM-LICENSE-T3.txt` | 1,070 | `935D8F2AF0C703F9C39517EE57CC4930B19D02D533BE930B63F0E82F93614B43` |
 | `media/t3-scenery-v2.2-demo.mp4` | 430,370 | `AD7318997C4F5E198586B0F2BC3C1E735450FFDFB14903A6A544AED22CDDBB13` |
@@ -40,13 +46,13 @@ All screenshots and the MP4 in `media/` were captured directly from the pure Sce
 | `media/t3-scenery-v2.2-summer.png` | 288,055 | `677F52BA2DDC3C89C9A0A96895C4D33483E5AF095422B42C5262F031D323BCA2` |
 | `media/t3-scenery-v2.2-fall.png` | 299,315 | `77BDB1A037FBBCF9BA204DF90C849A2481700FD1E43EF4F9F0C00F7A25FD2A01` |
 | `src/apps/web/src/components/winter/SeasonalSceneryControls.tsx` | 7,581 | `689DFF20966357A2D5FB657E6C89401105DCB3FB686F56081AE0CADBD91F857C` |
-| `src/apps/web/src/components/winter/WinterSceneryHost.tsx` | 38,650 | `7154ADABA1AC8B0082B286841E680FD7F2B4FA9FBC28DF6EAC0989747A6041D8` |
-| `src/apps/web/src/components/winter/safeZoneGeometry.ts` | 30,371 | `85138E619343D32624195EC2032D625565D70B970C561D8416FC3267095FDBAA` |
+| `src/apps/web/src/components/winter/WinterSceneryHost.tsx` | 41,460 | `1306209362E7D6BBEE3E17174D24F34D5B1872CDBA62D38B41B68ADDFFC96809` |
+| `src/apps/web/src/components/winter/safeZoneGeometry.ts` | 39,659 | `9807239E4142A72CFD1E184840736465167AC29AD80CDF46624AE5F87D665575` |
 | `src/apps/web/src/components/winter/seasonalEngines.ts` | 131,650 | `9FF451D1DF5ED93E6B6670EE80F3DD28DC83325DBF89E18C8F4B251C85EB50AE` |
 | `src/apps/web/src/components/winter/seasonalStore.ts` | 11,829 | `AC071C164A18A8FBB0ABB7BAC8A32D3EB621C5D880BF0CE4CF70BFBDBB92F6C9` |
 | `src/apps/web/src/components/winter/seasonalStore.test.ts` | 31,476 | `1CB7FCED35C7CCE81618EF04C577C4EE3F556D8269AEEFC13346BF00425DEF9A` |
-| `src/apps/web/src/components/winter/winterSceneryEngine.ts` | 81,096 | `1330A0B41E545F49D883BB91F0C7DDB0E99E326FCD5E1F15501B7582F42C7739` |
-| `src/apps/web/src/components/winter/winterSceneryEngine.test.ts` | 23,585 | `A660A80729A229616C3646E4B09EB430FC00F1308982EB1180859FF74F61EF36` |
+| `src/apps/web/src/components/winter/winterSceneryEngine.ts` | 94,828 | `CF3FD692512D1BE547ED9587C3495243E28C84AFFE311E8EDFE98792D64DF701` |
+| `src/apps/web/src/components/winter/winterSceneryEngine.test.ts` | 35,499 | `44B827F7D96B215CAAB47795C5A0F80C4C29509D8BC8CD563CC1D9E2D8941733` |
 | `src/apps/web/src/components/winter/winterSceneryStore.ts` | 2,163 | `D9C6EC490B80F818B644D74A5BF846394C1C8E12C530F78ABD86DD244120CBBE` |
 | `src/apps/web/src/components/winter/winterVariations.ts` | 17,268 | `BC8F168907B6F307410775FF7134271ED9164BDB6CD4BC2F333F3C94F931ABF9` |
 

@@ -1,4 +1,4 @@
-# AGENTS.md — Safe Agent Guide for T3 Seasonal Scenery v2.2
+# AGENTS.md — Safe Agent Guide for T3 Seasonal Scenery v2.2.1
 
 Follow every step below when building, testing, auditing, or upgrading this Scenery-only custom frontend patch for T3 Code Desktop (`pingdotgg/t3code`).
 
@@ -25,7 +25,7 @@ Follow every step below when building, testing, auditing, or upgrading this Scen
    Expected SHA: `6da2eccc26c15a661ef1247c0630867f341a4308`. Stop and ask the user if their **About T3 Code** version differs.
 
 2. **Audit the patch before applying:**
-   - Verify `patches/t3code-seasonal-scenery-v2.2.patch` SHA-256 matches `PROVENANCE.md` (`31F4DF12BE1453A89B73B5D647B4C0B2E751A1C490FB02DE18C4E952D5A1068A`).
+   - Verify `patches/t3code-seasonal-scenery-v2.2.1.patch` SHA-256 matches `PROVENANCE.md` (`A7D73DD11ED6EAFC0D8472BB7AF4F407487663D2A044FF1D59AC9DF518A3943E`).
    - Confirm only these 6 upstream files are modified:
      - `apps/web/src/AppRoot.tsx`
      - `apps/web/src/components/ChatView.tsx`
@@ -39,8 +39,8 @@ Follow every step below when building, testing, auditing, or upgrading this Scen
 3. **Dry-run and apply patch:**
 
    ```sh
-   git apply --check /path/to/patches/t3code-seasonal-scenery-v2.2.patch
-   git apply /path/to/patches/t3code-seasonal-scenery-v2.2.patch
+   git apply --check /path/to/patches/t3code-seasonal-scenery-v2.2.1.patch
+   git apply /path/to/patches/t3code-seasonal-scenery-v2.2.1.patch
    ```
 
 4. **Install, test, and build (isolated checkout):**

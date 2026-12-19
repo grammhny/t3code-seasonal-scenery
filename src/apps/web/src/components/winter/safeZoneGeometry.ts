@@ -22,6 +22,13 @@ export interface Point2D {
   readonly y: number;
 }
 
+export interface ComposerFrostLayout {
+  readonly structuralZones: SafeZoneRect[];
+  readonly typedTextZones: SafeZoneRect[];
+  readonly placeholderZones: SafeZoneRect[];
+  readonly caretZone: SafeZoneRect | null;
+}
+
 const INTERACTIVE_CONTROL_SELECTOR = [
   "button",
   '[role="button"]',
@@ -433,15 +440,8 @@ function traceRoundedRect(
 const FALLBACK_FEATHER_STEPS = 12;
 
 /**
- * Finishing safety fallback: ensures mathematically 0 alpha strictly inside every
- * rounded control face, label, text line, and focus ring using a continuous C1/C2
- * smoothstep falloff over `featherPx` outside the contour (NO hard rectangular cliff).
- *
- * Uses K nested concentric capsule-rounded destination-out fills from outermost
- * `d = featherPx * (K-1)/K` down to `d = 0`, where step k erases the exact conditional
- * fraction `a_k = 1 - T(d_k) / T(d_{k-1})` for target transmittance `T(d) = smoothstep(0, featherPx, d)`.
- * Because fills are executed individually (never evenodd), overlapping adjacent controls
- * union cleanly without leaving inverted islands.
+ * Ensures zero alpha strictly inside rounded safe-zone contours with a continuous smoothstep
+ * feather over `featherPx` outside each contour. Individual fills union cleanly with no inverted islands.
  */
 export function punchOutSafeZones(
   ctx: CanvasRenderingContext2D,
@@ -521,7 +521,11 @@ function isVisuallyHiddenElement(el: HTMLElement, rect: DOMRect, cs: CSSStyleDec
   if (el.classList.contains("sr-only")) return true;
   if (rect.width <= 2 && rect.height <= 2) {
     if (cs.position === "absolute" || cs.position === "fixed") {
-      if (cs.overflow === "hidden" || cs.clip !== "auto" || (cs.clipPath && cs.clipPath !== "none")) {
+      if (
+        cs.overflow === "hidden" ||
+        cs.clip !== "auto" ||
+        (cs.clipPath && cs.clipPath !== "none")
+      ) {
         return true;
       }
     }
@@ -562,7 +566,13 @@ function isElementFocused(el: HTMLElement, activeEl: Element | null): boolean {
 
 function cleanCssContent(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed === "none" || trimmed === "normal" || trimmed === '""' || trimmed === "''") {
+  if (
+    !trimmed ||
+    trimmed === "none" ||
+    trimmed === "normal" ||
+    trimmed === '""' ||
+    trimmed === "''"
+  ) {
     return "";
   }
   if (
@@ -631,7 +641,10 @@ function collectTextNodeLineRects(
   cardRect: DOMRect,
 ): RawLineRect[] {
   const rawRects: RawLineRect[] = [];
-  if (typeof document.createRange !== "function" || typeof document.createTreeWalker !== "function") {
+  if (
+    typeof document.createRange !== "function" ||
+    typeof document.createTreeWalker !== "function"
+  ) {
     return rawRects;
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -694,7 +707,8 @@ function measureEditorTextZones(
       const paddingTop = Number.parseFloat(cs.paddingTop) || 0;
       const measureCtx = getMeasureContext();
       if (measureCtx) {
-        measureCtx.font = cs.font || `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        measureCtx.font =
+          cs.font || `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
       }
       const out: SafeZoneRect[] = [];
       for (let i = 0; i < lines.length; i++) {
@@ -730,7 +744,8 @@ function measureEditorTextZones(
     const measureCtx = getMeasureContext();
     let pWidth = Math.min(edRect.width * 0.72, 340);
     if (placeholder && measureCtx) {
-      measureCtx.font = cs.font || `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      measureCtx.font =
+        cs.font || `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
       pWidth = Math.min(edRect.width, Math.max(20, measureCtx.measureText(placeholder).width));
     }
     const lineHeight =
@@ -856,7 +871,10 @@ function measureEditorTextZones(
 
   const lineH = Math.min(
     baseRect.height,
-    Math.max(18, Number.parseFloat(pcs.lineHeight) || (Number.parseFloat(pcs.fontSize) || 14) * 1.45),
+    Math.max(
+      18,
+      Number.parseFloat(pcs.lineHeight) || (Number.parseFloat(pcs.fontSize) || 14) * 1.45,
+    ),
   );
   const left = baseRect.left - cardRect.left;
   const top = baseRect.top - cardRect.top;
@@ -873,22 +891,263 @@ function measureEditorTextZones(
   return z ? [z] : [];
 }
 
-/**
- * Measures all visible interactive controls, focus rings, footer pills/badges,
- * attachments, validation banners, and prompt/placeholder text inside `card`.
- */
-export function measureComposerSafeZones(card: HTMLElement): SafeZoneRect[] {
-  const cardRect = card.getBoundingClientRect();
-  const cardW = cardRect.width;
-  const cardH = cardRect.height;
-  if (cardW <= 1 || cardH <= 1) return [];
+function measureTextareaWrappedLines(
+  text: string,
+  maxWidth: number,
+  measureCtx: CanvasRenderingContext2D | null,
+): Array<{ readonly width: number; readonly lastSegWidth: number }> {
+  const safeMax = Math.max(24, maxWidth);
+  const measureWidth = (s: string): number =>
+    measureCtx ? measureCtx.measureText(s).width : s.length * 8;
+  const paragraphs = text.split(/\r?\n/);
+  const result: Array<{ readonly width: number; readonly lastSegWidth: number }> = [];
 
-  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  for (const para of paragraphs) {
+    if (para.length === 0) {
+      result.push({ width: 0, lastSegWidth: 0 });
+      continue;
+    }
+    const tokens = para.split(/(\s+)/);
+    let currentLine = "";
+    for (const token of tokens) {
+      if (!token) continue;
+      const candidate = currentLine + token;
+      if (currentLine.length === 0 || measureWidth(candidate) <= safeMax) {
+        currentLine = candidate;
+      } else {
+        result.push({
+          width: Math.min(safeMax, measureWidth(currentLine.trimEnd())),
+          lastSegWidth: Math.min(safeMax, measureWidth(currentLine)),
+        });
+        currentLine = token.trimStart();
+        while (currentLine.length > 1 && measureWidth(currentLine) > safeMax) {
+          let lo = 1;
+          let hi = currentLine.length - 1;
+          let fit = 1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (measureWidth(currentLine.slice(0, mid)) <= safeMax) {
+              fit = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          result.push({
+            width: Math.min(safeMax, measureWidth(currentLine.slice(0, fit))),
+            lastSegWidth: Math.min(safeMax, measureWidth(currentLine.slice(0, fit))),
+          });
+          currentLine = currentLine.slice(fit);
+        }
+      }
+    }
+    result.push({
+      width: Math.min(safeMax, measureWidth(currentLine.trimEnd())),
+      lastSegWidth: Math.min(safeMax, measureWidth(currentLine)),
+    });
+  }
+  return result;
+}
+
+function measureEditorTypedTextAndCaret(
+  card: HTMLElement,
+  cardRect: DOMRect,
+  cardW: number,
+  cardH: number,
+): { readonly typedTextZones: SafeZoneRect[]; readonly caretZone: SafeZoneRect | null } {
+  const editor =
+    card.querySelector<HTMLElement>('[data-testid="composer-editor"]') ||
+    card.querySelector<HTMLElement>('[contenteditable="true"]') ||
+    card.querySelector<HTMLElement>("textarea");
+  if (!editor || !isElementVisible(editor, card)) {
+    return { typedTextZones: [], caretZone: null };
+  }
+
+  const edRect = editor.getBoundingClientRect();
+  if (edRect.width <= 0.5 || edRect.height <= 0.5) {
+    return { typedTextZones: [], caretZone: null };
+  }
+
+  const padX = 4;
+  const padY = 2;
+
+  if (editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) {
+    const text = editor.value || "";
+    if (text.trim().length === 0) {
+      return { typedTextZones: [], caretZone: null };
+    }
+    const cs = getComputedStyle(editor);
+    const fontSize = Number.parseFloat(cs.fontSize) || 14;
+    const lineHeight = Number.parseFloat(cs.lineHeight) || fontSize * 1.4;
+    const paddingLeft = Number.parseFloat(cs.paddingLeft) || 0;
+    const paddingRight = Number.parseFloat(cs.paddingRight) || 0;
+    const paddingTop = Number.parseFloat(cs.paddingTop) || 0;
+    const innerW = Math.max(24, edRect.width - paddingLeft - paddingRight);
+    const measureCtx = getMeasureContext();
+    if (measureCtx) {
+      measureCtx.font =
+        cs.font || `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    }
+
+    const wrapped = measureTextareaWrappedLines(text, innerW, measureCtx);
+    const typedTextZones: SafeZoneRect[] = [];
+    const baseLeft = edRect.left - cardRect.left + paddingLeft;
+    const baseTop = edRect.top - cardRect.top + paddingTop;
+    for (let i = 0; i < wrapped.length; i++) {
+      const seg = wrapped[i];
+      if (!seg || seg.width <= 0.5) continue;
+      const top = baseTop + i * lineHeight;
+      const h = lineHeight + padY * 2;
+      const z = clampRectToCard(
+        baseLeft - padX,
+        top - padY,
+        baseLeft + seg.width + padX,
+        top + lineHeight + padY,
+        Math.min(h * 0.5, 8),
+        "text",
+        cardW,
+        cardH,
+      );
+      if (z) typedTextZones.push(z);
+    }
+
+    let caretZone: SafeZoneRect | null = null;
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement === editor &&
+      editor.selectionStart !== null &&
+      editor.selectionStart === editor.selectionEnd
+    ) {
+      const beforeCaret = text.slice(0, editor.selectionStart);
+      const caretLines = measureTextareaWrappedLines(beforeCaret, innerW, measureCtx);
+      const lineIdx = Math.max(0, caretLines.length - 1);
+      const caretSeg = caretLines[lineIdx];
+      const caretX = baseLeft + (caretSeg ? caretSeg.lastSegWidth : 0);
+      const caretTop = baseTop + lineIdx * lineHeight;
+      caretZone = clampRectToCard(
+        caretX - 3,
+        caretTop - 2,
+        caretX + 3,
+        caretTop + lineHeight + 2,
+        3,
+        "text",
+        cardW,
+        cardH,
+      );
+    }
+    return { typedTextZones, caretZone };
+  }
+
+  const rawText = (editor.innerText || editor.textContent || "").trim();
+  const inlineChips = Array.from(editor.querySelectorAll<HTMLElement>(INLINE_CHIP_SELECTOR)).filter(
+    (chip) => isElementVisible(chip, card),
+  );
+  if (rawText.length === 0 && inlineChips.length === 0) {
+    return { typedTextZones: [], caretZone: null };
+  }
+
+  const rawRects = collectTextNodeLineRects(editor, card, cardRect);
+  for (const chip of inlineChips) {
+    const cr = chip.getBoundingClientRect();
+    if (cr.width <= 0.5 || cr.height <= 0.5) continue;
+    rawRects.push({
+      left: cr.left - cardRect.left,
+      top: cr.top - cardRect.top,
+      right: cr.right - cardRect.left,
+      bottom: cr.bottom - cardRect.top,
+    });
+  }
+  const merged = mergeLineRects(rawRects);
+  const typedTextZones: SafeZoneRect[] = [];
+  for (const line of merged) {
+    const h = line.bottom - line.top + padY * 2;
+    const z = clampRectToCard(
+      line.left - padX,
+      line.top - padY,
+      line.right + padX,
+      line.bottom + padY,
+      Math.min(h * 0.5, 8),
+      "text",
+      cardW,
+      cardH,
+    );
+    if (z) typedTextZones.push(z);
+  }
+
+  let caretZone: SafeZoneRect | null = null;
+  if (typeof window !== "undefined" && typeof window.getSelection === "function") {
+    try {
+      const sel = window.getSelection();
+      if (
+        sel &&
+        sel.rangeCount > 0 &&
+        sel.isCollapsed &&
+        sel.anchorNode &&
+        editor.contains(sel.anchorNode)
+      ) {
+        const range = sel.getRangeAt(0).cloneRange();
+        const clientRects = range.getClientRects();
+        let caretRect: DOMRect | null = null;
+        if (clientRects.length > 0) {
+          const last = clientRects[clientRects.length - 1];
+          if (last && last.height > 1) caretRect = last;
+        }
+        if (!caretRect) {
+          const bound = range.getBoundingClientRect();
+          if (bound && bound.height > 1) caretRect = bound;
+        }
+        if (caretRect) {
+          const caretX = caretRect.left - cardRect.left;
+          const caretTop = caretRect.top - cardRect.top;
+          caretZone = clampRectToCard(
+            caretX - 3,
+            caretTop - 2,
+            caretX + 3,
+            caretRect.bottom - cardRect.top + 2,
+            3,
+            "text",
+            cardW,
+            cardH,
+          );
+        } else if (typedTextZones.length > 0) {
+          const lastLine = typedTextZones[typedTextZones.length - 1];
+          if (lastLine) {
+            const caretX = lastLine.x + lastLine.w;
+            caretZone = clampRectToCard(
+              caretX - 3,
+              lastLine.y,
+              caretX + 3,
+              lastLine.y + lastLine.h,
+              3,
+              "text",
+              cardW,
+              cardH,
+            );
+          }
+        }
+      }
+    } catch {
+      caretZone = null;
+    }
+  }
+
+  return { typedTextZones, caretZone };
+}
+
+function measureStructuralZones(
+  card: HTMLElement,
+  cardRect: DOMRect,
+  cardW: number,
+  cardH: number,
+  includeFocusExpansion: boolean,
+): SafeZoneRect[] {
+  const activeEl =
+    includeFocusExpansion && typeof document !== "undefined" ? document.activeElement : null;
   const zones: SafeZoneRect[] = [];
   const controlZones: SafeZoneRect[] = [];
   const seen = new Set<HTMLElement>();
 
-  // 1. Interactive controls & focus rings
+  // 1. Interactive controls (fixed stable padding in frost layout mode so focus never shifts crack topology)
   const controls = card.querySelectorAll<HTMLElement>(INTERACTIVE_CONTROL_SELECTOR);
   for (const el of controls) {
     if (seen.has(el)) continue;
@@ -915,9 +1174,9 @@ export function measureComposerSafeZones(card: HTMLElement): SafeZoneRect[] {
     if (isVisuallyHiddenElement(el, rect, cs)) continue;
 
     seen.add(el);
-    const focused = isElementFocused(el, activeEl);
-    const padX = focused ? 9 : 6;
-    const padY = focused ? 8 : 5;
+    const focused = includeFocusExpansion && isElementFocused(el, activeEl);
+    const padX = includeFocusExpansion ? (focused ? 9 : 6) : 7;
+    const padY = includeFocusExpansion ? (focused ? 8 : 5) : 6;
     const kind: SafeZoneKind = focused ? "focus" : "control";
     const w = rect.width + padX * 2;
     const h = rect.height + padY * 2;
@@ -985,6 +1244,44 @@ export function measureComposerSafeZones(card: HTMLElement): SafeZoneRect[] {
     );
     if (z) zones.push(z);
   }
+
+  return zones;
+}
+
+/**
+ * Measures winter frost layout with structural safe zones completely decoupled from
+ * transient focus padding, placeholder text, typed lines, and caret position.
+ */
+export function measureComposerFrostLayout(card: HTMLElement): ComposerFrostLayout {
+  const cardRect = card.getBoundingClientRect();
+  const cardW = cardRect.width;
+  const cardH = cardRect.height;
+  if (cardW <= 1 || cardH <= 1) {
+    return { structuralZones: [], typedTextZones: [], placeholderZones: [], caretZone: null };
+  }
+  const structuralZones = measureStructuralZones(card, cardRect, cardW, cardH, false);
+  const { typedTextZones, caretZone } = measureEditorTypedTextAndCaret(
+    card,
+    cardRect,
+    cardW,
+    cardH,
+  );
+  const placeholderZones =
+    typedTextZones.length === 0 ? measureEditorTextZones(card, cardRect, cardW, cardH) : [];
+  return { structuralZones, typedTextZones, placeholderZones, caretZone };
+}
+
+/**
+ * Measures all visible interactive controls, focus rings, footer pills/badges,
+ * attachments, validation banners, and prompt/placeholder text inside `card`.
+ */
+export function measureComposerSafeZones(card: HTMLElement): SafeZoneRect[] {
+  const cardRect = card.getBoundingClientRect();
+  const cardW = cardRect.width;
+  const cardH = cardRect.height;
+  if (cardW <= 1 || cardH <= 1) return [];
+
+  const zones = measureStructuralZones(card, cardRect, cardW, cardH, true);
 
   // 3. Prompt text & placeholder
   const textZones = measureEditorTextZones(card, cardRect, cardW, cardH);
