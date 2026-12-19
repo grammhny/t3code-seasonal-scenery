@@ -95,10 +95,12 @@ export interface SeasonalSkyProbe {
   readonly ambientCount: number;
   readonly transientCount: number;
   readonly anchoredSpans: ReadonlyArray<{ readonly startX: number; readonly endX: number }>;
+  readonly sproutedFlowerCount?: number | undefined;
+  readonly settledLeafCount?: number | undefined;
 }
 
 const TAU = Math.PI * 2;
-const FAST_SWEEP_SPEED_PX_PER_SEC = 620;
+const FAST_SWEEP_SPEED_PX_PER_SEC = 260;
 /** Whole-object clearance from rounded control contours (stricter than the required 3px). */
 const FRAME_OBJECT_MARGIN = 7;
 /** Pile / drift silhouettes stay at least this far from rounded control contours. */
@@ -277,6 +279,27 @@ const PETALS_LIGHT: readonly PetalTone[] = [
 function petalTone(isDark: boolean, idx: number): PetalTone {
   const list = isDark ? PETALS_DARK : PETALS_LIGHT;
   return list[Math.abs(idx) % list.length] ?? { fill: "#f3a6bf", deep: "#d9728f", rim: "rgba(132,40,74,0.6)" };
+}
+
+/** Soft pastel daisy palettes: crisp white, blush pink, lavender, buttercup yellow, sky blue. */
+const DAISY_DARK: readonly PetalTone[] = [
+  { fill: "#f8f6f2", deep: "#ddd6cc", rim: "rgba(120,112,102,0.52)" },
+  { fill: "#fbd1df", deep: "#e39ab4", rim: "rgba(138,62,92,0.52)" },
+  { fill: "#dfd4fa", deep: "#b7a2e8", rim: "rgba(88,68,140,0.52)" },
+  { fill: "#fcefbb", deep: "#e6c978", rim: "rgba(132,100,32,0.52)" },
+  { fill: "#d2ebfa", deep: "#9ec9e6", rim: "rgba(56,96,132,0.52)" },
+];
+const DAISY_LIGHT: readonly PetalTone[] = [
+  { fill: "#ffffff", deep: "#ded7ce", rim: "rgba(116,106,96,0.58)" },
+  { fill: "#f5bed1", deep: "#db8ea9", rim: "rgba(132,54,84,0.58)" },
+  { fill: "#cfbff5", deep: "#a38ad9", rim: "rgba(80,58,132,0.58)" },
+  { fill: "#f7e296", deep: "#dab654", rim: "rgba(126,92,24,0.58)" },
+  { fill: "#badcf5", deep: "#85b9df", rim: "rgba(48,86,124,0.58)" },
+];
+
+function daisyTone(isDark: boolean, idx: number): PetalTone {
+  const list = isDark ? DAISY_DARK : DAISY_LIGHT;
+  return list[Math.abs(idx) % list.length] ?? { fill: "#f8f6f2", deep: "#ddd6cc", rim: "rgba(120,112,102,0.52)" };
 }
 
 interface SpringInk {
@@ -712,6 +735,93 @@ function drawBlossom(
     ctx.arc(Math.cos(ang) * r * 0.32, Math.sin(ang) * r * 0.32, dr, 0, TAU);
   }
   ctx.fill();
+  ctx.restore();
+}
+
+/** Delicate pastel daisy with slender rounded petals radiating from a warm sunny disc. */
+function drawDaisy(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  rot: number,
+  petalCount: number,
+  tone: PetalTone,
+  ink: SpringInk,
+  alpha: number,
+  open = 1,
+): void {
+  const openness = clamp01(open);
+  if (alpha <= 0.02 || r <= 0.5 || openness <= 0.08) return;
+  const a = clamp01(alpha);
+  const count = Math.max(5, Math.min(10, Math.round(petalCount)));
+  const rad = r * (0.45 + 0.55 * openness);
+  const petalLen = rad * (0.56 + 0.24 * openness);
+  const petalW = rad * (0.2 + 0.08 * openness);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.globalAlpha = a;
+  for (let p = 0; p < count; p++) {
+    ctx.save();
+    ctx.rotate((p * TAU) / count);
+    const cy = -(rad * 0.28 + petalLen * 0.44);
+    ctx.beginPath();
+    ctx.ellipse(0, cy, petalW, petalLen * 0.56, 0, 0, TAU);
+    ctx.fillStyle = tone.fill;
+    ctx.fill();
+    ctx.strokeStyle = tone.rim;
+    ctx.lineWidth = Math.max(0.32, rad * 0.08);
+    ctx.stroke();
+    ctx.globalAlpha = a * 0.35;
+    ctx.fillStyle = tone.deep;
+    ctx.beginPath();
+    ctx.ellipse(0, cy + petalLen * 0.22, petalW * 0.58, petalLen * 0.24, 0, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = a;
+    ctx.restore();
+  }
+  const discR = Math.max(0.75, rad * 0.3);
+  ctx.fillStyle = ink.stamenCore;
+  ctx.beginPath();
+  ctx.arc(0, 0, discR, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = ink.stamenDot;
+  ctx.beginPath();
+  for (let d = 0; d < 5; d++) {
+    const ang = (d * TAU) / 5 + 0.4;
+    const dr = Math.max(0.24, discR * 0.24);
+    ctx.moveTo(Math.cos(ang) * discR * 0.48 + dr, Math.sin(ang) * discR * 0.48);
+    ctx.arc(Math.cos(ang) * discR * 0.48, Math.sin(ang) * discR * 0.48, dr, 0, TAU);
+  }
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Single slender pastel daisy petal for fluttering wipe bursts. */
+function drawDaisyPetal(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  s: number,
+  rot: number,
+  flatten: number,
+  tone: PetalTone,
+  alpha: number,
+): void {
+  if (alpha <= 0.02 || s <= 0.4) return;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.scale(1, clampRange(flatten, 0.35, 1));
+  ctx.globalAlpha = clamp01(alpha);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, s * 0.42, s * 0.95, 0, 0, TAU);
+  ctx.fillStyle = tone.fill;
+  ctx.fill();
+  ctx.strokeStyle = tone.rim;
+  ctx.lineWidth = Math.max(0.3, s * 0.11);
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -2171,14 +2281,14 @@ export function probeSeasonalSkyEngine(engine: SeasonalSkyEngine): SeasonalSkyPr
 }
 
 /* ----------------------------------------------------------------------------
- * Fall: layered maple & oak leaf piles on the shoulders + a few drifting leaves
+ * Fall: continuous accumulating leaf layer across the ridge (raking + sweeping)
  * -------------------------------------------------------------------------- */
 
 interface SettledLeaf {
-  readonly lx: number;
-  readonly lift: number;
+  lx: number;
+  lift: number;
   readonly size: number;
-  readonly rot: number;
+  rot: number;
   readonly flatten: number;
   readonly maple: boolean;
   readonly hue: number;
@@ -2216,25 +2326,58 @@ interface FlyingPiece {
   size: number;
   kind: number;
   tone: number;
+  hue?: number | undefined;
+  daisyTone?: number | undefined;
+  petalCount?: number | undefined;
 }
 
-const FALL_DRIFT_COUNT = 5;
-const FALL_MAX_GUSTS = 8;
-const DRIFT_SETTLE_SEC = 1.7;
+const FALL_DRIFT_COUNT = 12;
+const FALL_MAX_GUSTS = 44;
+const FALL_MAX_SETTLED = 280;
+const FALL_MAX_HEIGHT = 20;
+const DRIFT_SETTLE_SEC = 1.15;
 
 function buildFallPile(len: number, edgePad: number, sh: ShoulderLayout, pile: Float32Array): SettledLeaf[] {
   const rng = mulberry32(991);
   const out: SettledLeaf[] = [];
   if (len <= edgePad * 2 + 40) return out;
+  const span = len - edgePad * 2;
+  // Continuous overlapping leaf carpet across the full composer edge.
+  const carpetCount = Math.max(48, Math.min(130, Math.round(span * 0.2)));
+  for (let k = 0; k < carpetCount; k++) {
+    const u = (k + 0.15 + rng() * 0.7) / carpetCount;
+    const lx = edgePad + 4 + u * (span - 8);
+    const h = pile[Math.round(lx)] ?? 0;
+    if (h < 1.2) continue;
+    const v = rng();
+    const size = (4.2 + 2.2 * rng()) * (0.76 + 0.26 * clamp01(h / 12));
+    const flatten = 0.42 + 0.38 * rng();
+    const rH = rng();
+    out.push({
+      lx,
+      lift: Math.max(1.2, Math.min(h * 0.94, v * h * 0.9)),
+      size,
+      rot: (rng() - 0.5) * 2.8,
+      flatten,
+      maple: rng() < 0.58,
+      hue: rH < 0.42 ? 0 : rH < 0.76 ? 1 : 2,
+      tone: v < 0.35 ? 0 : v < 0.72 ? 1 : 2,
+      nudgeX: 0,
+      nudgeRot: 0,
+      vX: 0,
+      vRot: 0,
+    });
+  }
+  // Extra lush volume stacked onto both shoulders.
   const sides = [
     { c: sh.lc + sh.wl * 0.35, w: sh.wl },
     { c: sh.rc - sh.wr * 0.35, w: sh.wr },
   ];
   for (const side of sides) {
-    const n = Math.round(120 * sh.scale);
+    const n = Math.round(70 * sh.scale);
     const peak = Math.max(1, ...Array.from({ length: 9 }, (_, j) => pile[Math.round(side.c + (j - 4) * side.w * 0.3)] ?? 0));
     for (let k = 0; k < n; k++) {
-      const g = (rng() * 2 - 1) * 2.5;
+      const g = (rng() * 2 - 1) * 2.4;
       const rAcc = rng();
       const rV = rng();
       const rS = rng();
@@ -2245,14 +2388,13 @@ function buildFallPile(len: number, edgePad: number, sh: ShoulderLayout, pile: F
       const lx = side.c + g * side.w;
       if (lx < edgePad + 5 || lx > len - edgePad - 6) continue;
       const h = pile[Math.round(lx)] ?? 0;
-      // Height-weighted acceptance so leaves cover the whole mound, densest at the crest.
-      if (h < 2.4 || rAcc > h / peak) continue;
+      if (h < 3.0 || rAcc > h / peak) continue;
       const v = rV;
-      const size = (4.8 + 2.4 * rS) * (0.75 + 0.25 * clamp01(h / 12));
-      const flatten = 0.5 + 0.42 * rF;
+      const size = (4.6 + 2.3 * rS) * (0.76 + 0.24 * clamp01(h / 12));
+      const flatten = 0.48 + 0.42 * rF;
       out.push({
         lx,
-        lift: Math.max(size * flatten * 0.5, v * h * 0.95),
+        lift: Math.max(size * flatten * 0.48, v * h * 0.94),
         size,
         rot: (rR - 0.5) * 2.6,
         flatten,
@@ -2266,29 +2408,10 @@ function buildFallPile(len: number, edgePad: number, sh: ShoulderLayout, pile: F
       });
     }
   }
-  // Calm open center: just two stray leaves resting flat.
-  const strays: ReadonlyArray<readonly [number, boolean, number, number]> = [
-    [0.43, true, 1, 0.5],
-    [0.61, false, 0, -0.9],
-  ];
-  for (const [f, maple, hue, rot] of strays) {
-    const lx = edgePad + f * (len - edgePad * 2);
-    out.push({
-      lx,
-      lift: 4.4 * 0.38 * 0.5,
-      size: 4.4,
-      rot,
-      flatten: 0.38,
-      maple,
-      hue,
-      tone: 1,
-      nudgeX: 0,
-      nudgeRot: 0,
-      vX: 0,
-      vRot: 0,
-    });
-  }
   out.sort((a, b) => a.lift - b.lift);
+  if (out.length > FALL_MAX_SETTLED) {
+    out.splice(0, out.length - FALL_MAX_SETTLED);
+  }
   return out;
 }
 
@@ -2300,7 +2423,8 @@ function createFallSkyEngine(): SeasonalSkyEngine {
   let edgePad = 16;
   let len = 0;
   let cornerDrop = new Float32Array(0);
-  let pile = new Float32Array(0);
+  let leafCur = new Float32Array(0);
+  let leafTarget = new Float32Array(0);
   let shoulders = computeShoulders(0, 16);
   let settled: SettledLeaf[] = [];
   const drift: DriftPiece[] = [];
@@ -2315,21 +2439,21 @@ function createFallSkyEngine(): SeasonalSkyEngine {
     const i = Math.max(0, Math.min(len - 1, Math.round(lx)));
     return ridge.y + (cornerDrop[i] ?? 0);
   }
-  function pileAt(lx: number): number {
+  function leafAt(lx: number): number {
     const i = Math.round(lx);
-    return i >= 0 && i < len ? (pile[i] ?? 0) : 0;
+    return i >= 0 && i < len ? (leafCur[i] ?? 0) : 0;
   }
 
   function respawnDrift(d: DriftPiece, initial: boolean): void {
     d.x = ridge.x + edgePad + rng() * Math.max(1, len - edgePad * 2);
-    d.y = initial ? 10 + rng() * Math.max(10, ridge.y - 42) : -10 - rng() * 80;
-    d.vx = (rng() - 0.5) * 6;
-    d.vy = 8 + rng() * 5;
+    d.y = initial ? 8 + rng() * Math.max(10, ridge.y - 34) : -10 - rng() * 58;
+    d.vx = (rng() - 0.5) * 8;
+    d.vy = 11 + rng() * 8;
     d.rot = rng() * TAU;
-    d.vRot = (rng() - 0.5) * 1.4;
-    d.size = 4.4 + rng() * 1.4;
+    d.vRot = (rng() - 0.5) * 1.6;
+    d.size = 4.4 + rng() * 1.5;
     d.phase = rng() * TAU;
-    d.sway = 0.7 + rng() * 0.6;
+    d.sway = 0.75 + rng() * 0.65;
     d.kind = rng() < 0.6 ? 1 : 0;
     d.tone = Math.floor(rng() * 3);
     d.settle = -1;
@@ -2345,7 +2469,7 @@ function createFallSkyEngine(): SeasonalSkyEngine {
         vy: 0,
         rot: 0,
         vRot: 0,
-        size: 4,
+        size: 4.5,
         phase: 0,
         sway: 1,
         kind: 1,
@@ -2357,28 +2481,75 @@ function createFallSkyEngine(): SeasonalSkyEngine {
     }
   }
 
-  function spawnGust(x: number, y: number, dir: number, strength: number): void {
+  function spawnGust(
+    x: number,
+    y: number,
+    dir: number,
+    strength: number,
+    maple?: boolean,
+    hue?: number,
+    size?: number,
+  ): void {
     if (gusts.length >= FALL_MAX_GUSTS) return;
+    const toneVal = typeof hue === "number" ? hue : Math.floor(rng() * 3);
     gusts.push({
       x,
       y,
-      vx: dir * (14 + rng() * 22) * strength,
-      vy: -(14 + rng() * 18) * strength,
+      vx: dir * (22 + rng() * 36) * strength,
+      vy: -(16 + rng() * 24) * strength,
       rot: rng() * TAU,
-      vRot: (rng() - 0.5) * 5,
+      vRot: (rng() - 0.5) * 6.5,
       life: 0,
-      max: 1.3 + rng() * 0.6,
-      size: 4 + rng() * 1.4,
-      kind: rng() < 0.55 ? 1 : 0,
-      tone: Math.floor(rng() * 3),
+      max: 1.05 + rng() * 0.65,
+      size: typeof size === "number" ? size : 4.2 + rng() * 1.5,
+      kind: typeof maple === "boolean" ? (maple ? 1 : 0) : rng() < 0.58 ? 1 : 0,
+      tone: toneVal,
+      hue: toneVal,
     });
   }
 
+  function depositLandedLeaf(d: DriftPiece, lx: number): void {
+    const cx = Math.round(lx);
+    const peakGain = 0.58 + rng() * 0.36;
+    for (let dx = -14; dx <= 14; dx++) {
+      const xi = cx + dx;
+      if (xi < edgePad || xi >= len - edgePad) continue;
+      const g = Math.exp((-dx * dx) / 56);
+      const cap = FALL_MAX_HEIGHT * ridgeTaper(xi, len, edgePad);
+      leafCur[xi] = Math.min(cap, (leafCur[xi] ?? 0) + peakGain * g);
+    }
+    const clampedLx = clampRange(lx, edgePad + 4, len - edgePad - 5);
+    const localH = leafAt(clampedLx);
+    settled.push({
+      lx: clampedLx,
+      lift: Math.max(2.0, localH * 0.88),
+      size: d.size,
+      rot: d.rot,
+      flatten: 0.48 + rng() * 0.28,
+      maple: d.kind === 1,
+      hue: d.tone,
+      tone: localH > 9 ? 2 : 1,
+      nudgeX: 0,
+      nudgeRot: 0,
+      vX: 0,
+      vRot: 0,
+    });
+    if (settled.length > FALL_MAX_SETTLED) {
+      let removeIdx = 0;
+      let minLift = settled[0]?.lift ?? 0;
+      for (let i = 1; i < settled.length - 20; i++) {
+        const lf = settled[i];
+        if (lf && lf.lift < minLift) {
+          minLift = lf.lift;
+          removeIdx = i;
+        }
+      }
+      settled.splice(removeIdx, 1);
+    }
+  }
+
   function randomPileX(): number {
-    const left = rng() < 0.5;
-    const c = left ? shoulders.lc : shoulders.rc;
-    const w = left ? shoulders.wl : shoulders.wr;
-    return c + (rng() - 0.5) * w * 1.6;
+    return edgePad + 10 + rng() * Math.max(1, len - edgePad * 2 - 20);
   }
 
   const engine: SeasonalSkyEngine = {
@@ -2394,11 +2565,17 @@ function createFallSkyEngine(): SeasonalSkyEngine {
         len = rw;
         cornerDrop = computeCornerDrop(rw, rPx);
         shoulders = computeShoulders(len, edgePad);
-        pile = new Float32Array(len);
+        leafTarget = new Float32Array(len);
+        leafCur = new Float32Array(len);
         for (let i = 0; i < len; i++) {
-          pile[i] = shoulderHeight(i, shoulders, 14.5, 16.5, ridgeTaper(i, len, edgePad));
+          const taper = ridgeTaper(i, len, edgePad);
+          const carpet = 4.6 + 0.65 * Math.sin(i * 0.045 + 0.8) + 0.35 * Math.sin(i * 0.14 + 2.3);
+          const mound = shoulderHeight(i, shoulders, 7.6, 9.2, 1);
+          const t = (carpet + mound) * taper;
+          leafTarget[i] = t;
+          leafCur[i] = t;
         }
-        settled = buildFallPile(len, edgePad, shoulders, pile);
+        settled = buildFallPile(len, edgePad, shoulders, leafTarget);
         bodyGrad = null;
       }
       if (drift.length === 0 && W > 0 && H > 0) initDrift();
@@ -2406,7 +2583,7 @@ function createFallSkyEngine(): SeasonalSkyEngine {
     resetPointerTracking() {
       lastPointerTimeSec = null;
     },
-    handlePointerMove(localX, localY, dx, dy, _isDragging, nowSec, dtOverrideSec) {
+    handlePointerMove(localX, localY, dx, dy, isDragging, nowSec, dtOverrideSec) {
       if (len <= edgePad * 2) return false;
       const dist = Math.hypot(dx, dy);
       if (dist < 0.25) return false;
@@ -2419,46 +2596,115 @@ function createFallSkyEngine(): SeasonalSkyEngine {
       for (const d of drift) {
         if (d.settle >= 0) continue;
         const dd = Math.hypot(d.x - localX, d.y - localY);
-        if (dd < 48) {
-          const inf = 1 - dd / 48;
-          d.vx += clampRange(dx * (isFast ? 4 : 1.6), -90, 90) * inf;
-          if (isFast) d.vy = Math.max(-20, d.vy - 12 * inf);
-          d.vRot += dir * inf * 1.8;
+        if (dd < 50) {
+          const inf = 1 - dd / 50;
+          d.vx += clampRange(dx * (isFast ? 4.2 : 1.8), -95, 95) * inf;
+          if (isFast) d.vy = Math.max(-24, d.vy - 14 * inf);
+          d.vRot += dir * inf * 2.1;
           touched = true;
         }
       }
 
-      if (localY >= ridge.y - 28 && localY <= ridge.y + 10) {
-        const R = isFast ? 30 : 18;
-        let nudged = false;
+      if (localY < ridge.y - 30 || localY > ridge.y + 10) return touched;
+
+      const rx = Math.round(localX - ridge.x);
+      if (rx < edgePad || rx >= len - edgePad) return touched;
+
+      const R = isFast ? 30 : 20;
+      let moved = 0;
+      for (let off = -R; off <= R; off++) {
+        const xi = rx + off;
+        if (xi < edgePad || xi >= len - edgePad) continue;
+        const k = Math.cos((off / R) * (Math.PI / 2));
+        const cur = leafCur[xi] ?? 0;
+        const take = isFast
+          ? cur * Math.min(0.72, 0.56 * k * k)
+          : Math.min(Math.max(0, cur - 0.6), cur * (isDragging ? 0.3 : 0.18) * k * k);
+        if (take > 0.005) {
+          leafCur[xi] = cur - take;
+          moved += take;
+        }
+      }
+
+      if (isFast) {
+        let swept = 0;
+        for (let i = settled.length - 1; i >= 0; i--) {
+          const leaf = settled[i];
+          if (!leaf) continue;
+          const wy = baseY(leaf.lx) - leaf.lift;
+          const dd = Math.hypot(ridge.x + leaf.lx - localX, (wy - localY) * 0.72);
+          if (dd >= R + 2) continue;
+          settled.splice(i, 1);
+          swept++;
+          if (swept <= 6) {
+            spawnGust(
+              ridge.x + leaf.lx,
+              wy,
+              dir,
+              0.9 + rng() * 0.45,
+              leaf.maple,
+              leaf.hue,
+              leaf.size,
+            );
+          }
+          touched = true;
+        }
+        if (moved > 0.02) {
+          touched = true;
+          if (swept === 0 && nowSec - lastGustAt > 0.05) {
+            lastGustAt = nowSec;
+            const lx = localX - ridge.x;
+            spawnGust(localX, baseY(lx) - leafAt(lx) * 0.75, dir, 1.0);
+          }
+        }
+      } else {
+        // Slow cursor rake: carry leaf mass ahead into a taller pile and slide nearby leaves.
+        if (moved > 0.02) {
+          touched = true;
+          const center = rx + dir * R * 0.85;
+          const sigma = 6.5;
+          let sumW = 0;
+          for (let off = -14; off <= 14; off++) {
+            const xi = Math.round(center + off);
+            if (xi < edgePad || xi >= len - edgePad) continue;
+            sumW += Math.exp((-off * off) / (2 * sigma * sigma));
+          }
+          if (sumW > 0) {
+            for (let off = -14; off <= 14; off++) {
+              const xi = Math.round(center + off);
+              if (xi < edgePad || xi >= len - edgePad) continue;
+              const wgt = Math.exp((-off * off) / (2 * sigma * sigma)) / sumW;
+              const cap = FALL_MAX_HEIGHT * ridgeTaper(xi, len, edgePad);
+              leafCur[xi] = Math.min(cap, (leafCur[xi] ?? 0) + moved * 0.92 * wgt);
+            }
+          }
+        }
         for (const leaf of settled) {
           const wy = baseY(leaf.lx) - leaf.lift;
           const dd = Math.hypot(ridge.x + leaf.lx - localX, (wy - localY) * 0.7);
           if (dd >= R) continue;
           const inf = 1 - dd / R;
-          // Slow cursor: gentle rustle. Fast sweep: light gust shove.
-          leaf.vX += clampRange(dx, -40, 40) * (isFast ? 9 : 3.2) * inf;
-          leaf.vRot += dir * (isFast ? 3 : 1.2) * inf;
-          nudged = true;
-        }
-        if (nudged) {
+          leaf.lx = clampRange(leaf.lx + clampRange(dx, -10, 10) * 0.35 * inf, edgePad + 4, len - edgePad - 5);
+          leaf.lift = Math.min(Math.max(1.2, leafAt(leaf.lx) * 0.96), leaf.lift + 0.35 * inf);
+          leaf.vX += clampRange(dx, -36, 36) * 2.8 * inf;
+          leaf.vRot += dir * 1.4 * inf;
           touched = true;
-          if (isFast && nowSec - lastGustAt > 0.06) {
-            lastGustAt = nowSec;
-            const lx = localX - ridge.x;
-            spawnGust(localX, baseY(lx) - pileAt(lx) * 0.8, dir, 1);
-            spawnGust(localX, baseY(lx) - pileAt(lx) * 0.6, dir, 0.8);
-          }
         }
       }
       return touched;
     },
-    puff(count) {
+    puff(count, retain = 0.7) {
       if (len <= edgePad * 2) return;
-      const n = Math.max(1, Math.min(6, count));
+      const keep = clamp01(retain);
+      for (let i = edgePad; i < len - edgePad; i++) {
+        const cur = leafCur[i] ?? 0;
+        const tgt = leafTarget[i] ?? 0;
+        if (cur > tgt) leafCur[i] = tgt + (cur - tgt) * keep;
+      }
+      const n = Math.max(1, Math.min(12, count));
       for (let i = 0; i < n; i++) {
         const lx = randomPileX();
-        spawnGust(ridge.x + lx, baseY(lx) - pileAt(lx) * 0.8, rng() < 0.5 ? -1 : 1, 0.8);
+        spawnGust(ridge.x + lx, baseY(lx) - leafAt(lx) * 0.8, rng() < 0.5 ? -1 : 1, 0.85);
       }
     },
     clearPuffs() {
@@ -2470,12 +2716,8 @@ function createFallSkyEngine(): SeasonalSkyEngine {
     reset() {
       gusts.length = 0;
       lastPointerTimeSec = null;
-      for (const leaf of settled) {
-        leaf.nudgeX = 0;
-        leaf.nudgeRot = 0;
-        leaf.vX = 0;
-        leaf.vRot = 0;
-      }
+      for (let i = 0; i < len; i++) leafCur[i] = leafTarget[i] ?? 0;
+      settled = buildFallPile(len, edgePad, shoulders, leafTarget);
       if (W > 0 && H > 0) initDrift();
     },
     stepAndDraw(ctx, nowSec, dt, isDark) {
@@ -2484,13 +2726,34 @@ function createFallSkyEngine(): SeasonalSkyEngine {
       const ink = isDark ? FALL_INK_DARK : FALL_INK_LIGHT;
 
       if (dt > 0) {
+        // Angle-of-repose smoothing so leaf mounds stay soft and natural.
+        for (let i = edgePad; i < len - edgePad - 1; i++) {
+          const a = leafCur[i] ?? 0;
+          const b = leafCur[i + 1] ?? 0;
+          const diff = a - b;
+          if (Math.abs(diff) > 1.05) {
+            const mv = (Math.abs(diff) - 1.05) * 0.18 * (diff > 0 ? 1 : -1);
+            leafCur[i] = a - mv;
+            leafCur[i + 1] = b + mv;
+          }
+        }
+        // Gradual refill for wiped troughs so falling leaves naturally rebuild the bed.
+        for (let i = edgePad; i < len - edgePad; i++) {
+          const cur = leafCur[i] ?? 0;
+          const tgt = leafTarget[i] ?? 0;
+          if (cur < tgt - 0.01) {
+            leafCur[i] = Math.min(tgt, cur + 0.28 * dt);
+          }
+        }
         const k = Math.min(dt, 0.05);
         for (const leaf of settled) {
+          const maxLift = Math.max(1.0, leafAt(leaf.lx) * 0.96);
+          if (leaf.lift > maxLift) leaf.lift = maxLift;
           if (leaf.vX === 0 && leaf.nudgeX === 0 && leaf.vRot === 0 && leaf.nudgeRot === 0) continue;
           leaf.vX += (-26 * leaf.nudgeX - 7 * leaf.vX) * k;
           leaf.vRot += (-26 * leaf.nudgeRot - 7 * leaf.vRot) * k;
-          leaf.nudgeX = clampRange(leaf.nudgeX + leaf.vX * k, -7, 7);
-          leaf.nudgeRot = clampRange(leaf.nudgeRot + leaf.vRot * k, -0.8, 0.8);
+          leaf.nudgeX = clampRange(leaf.nudgeX + leaf.vX * k, -6, 6);
+          leaf.nudgeRot = clampRange(leaf.nudgeRot + leaf.vRot * k, -0.75, 0.75);
           if (Math.abs(leaf.nudgeX) < 0.01 && Math.abs(leaf.vX) < 0.02) {
             leaf.nudgeX = 0;
             leaf.vX = 0;
@@ -2508,16 +2771,17 @@ function createFallSkyEngine(): SeasonalSkyEngine {
             continue;
           }
           d.vx *= drag;
-          d.vy = 10 + (d.vy - 10) * drag;
-          d.x += (d.vx + Math.sin(nowSec * d.sway + d.phase) * 9) * dt;
+          d.vy = 12 + (d.vy - 12) * drag;
+          d.x += (d.vx + Math.sin(nowSec * d.sway + d.phase) * 10) * dt;
           d.y += d.vy * dt;
-          d.rot += (d.vRot + Math.sin(nowSec * 1.3 + d.phase) * 0.6) * dt;
+          d.rot += (d.vRot + Math.sin(nowSec * 1.3 + d.phase) * 0.65) * dt;
           const lx = d.x - ridge.x;
           if (lx >= edgePad && lx < len - edgePad) {
-            const landY = baseY(lx) - pileAt(lx) * 0.82 - d.size * 0.35;
+            const landY = baseY(lx) - leafAt(lx) * 0.85 - d.size * 0.3;
             if (d.y >= landY) {
               d.y = landY;
               d.settle = 0;
+              depositLandedLeaf(d, lx);
               continue;
             }
           }
@@ -2531,34 +2795,38 @@ function createFallSkyEngine(): SeasonalSkyEngine {
             gusts.splice(i, 1);
             continue;
           }
-          gl.vy += 26 * dt;
-          gl.vx *= Math.exp(-dt * 1.2);
-          gl.x += (gl.vx + Math.sin(gl.life * 5) * 6) * dt;
+          gl.vy += 32 * dt;
+          gl.vx *= Math.exp(-dt * 1.15);
+          gl.x += (gl.vx + Math.sin(gl.life * 5) * 7) * dt;
           gl.y += gl.vy * dt;
           gl.rot += gl.vRot * dt;
         }
       }
 
-      // Soft grounded contact shadows hugging the composer lip under each pile.
+      // Soft grounded contact shadows scaled by live leaf height so cleared areas stay crisp.
       const shRgb = isDark ? "0,0,0" : "92,44,16";
-      const shA = isDark ? 0.55 : 0.2;
-      drawGroundShadow(ctx, ridge.x + shoulders.lc + shoulders.wl * 0.3, ridge.y + 1.2, shoulders.wl * 2.3, 3.2, shRgb, shA);
-      drawGroundShadow(ctx, ridge.x + shoulders.rc - shoulders.wr * 0.3, ridge.y + 1.2, shoulders.wr * 2.3, 3.2, shRgb, shA);
+      const shAL = (isDark ? 0.55 : 0.2) * clamp01(leafAt(shoulders.lc) / 8);
+      const shAR = (isDark ? 0.55 : 0.2) * clamp01(leafAt(shoulders.rc) / 8);
+      drawGroundShadow(ctx, ridge.x + shoulders.lc + shoulders.wl * 0.3, ridge.y + 1.2, shoulders.wl * 2.3, 3.2, shRgb, shAL);
+      drawGroundShadow(ctx, ridge.x + shoulders.rc - shoulders.wr * 0.3, ridge.y + 1.2, shoulders.wr * 2.3, 3.2, shRgb, shAR);
 
-      // Leaf-litter mound body so the pile reads as solid volume under the leaves.
+      // Leaf-litter mound body following live accumulating leaf heightfield.
       const key = `${ridge.y}|${isDark ? 1 : 0}`;
       if (!bodyGrad || bodyGradKey !== key || bodyGradCtx !== ctx) {
-        const g = ctx.createLinearGradient(0, ridge.y - 12, 0, ridge.y + 1);
-        g.addColorStop(0, isDark ? "#6e2a1a" : "#9a4424");
+        const g = ctx.createLinearGradient(0, ridge.y - 16, 0, ridge.y + 1);
+        g.addColorStop(0, isDark ? "#7d321c" : "#a84a26");
         g.addColorStop(1, isDark ? "#2e120c" : "#5a2414");
         bodyGrad = g;
         bodyGradKey = key;
         bodyGradCtx = ctx;
       }
       ctx.globalAlpha = 1;
-      fillRidgeMound(ctx, ridge, cornerDrop, pile, 0.5, edgePad, len, bodyGrad);
+      fillRidgeMound(ctx, ridge, cornerDrop, leafCur, 0.7, edgePad, len, bodyGrad);
 
       for (const leaf of settled) {
+        const localH = leafAt(leaf.lx);
+        if (localH < 0.35) continue;
+        const vis = clamp01((localH - 0.35) / 1.4);
         drawLeaf(
           ctx,
           ridge.x + leaf.lx + leaf.nudgeX,
@@ -2569,37 +2837,38 @@ function createFallSkyEngine(): SeasonalSkyEngine {
           leaf.maple,
           fallTone(leaf.hue, leaf.tone),
           ink,
-          1,
+          vis,
           leaf.tone === 2,
         );
       }
 
       for (const d of drift) {
         const settling = d.settle >= 0;
-        const alpha = settling ? clamp01(1 - d.settle / DRIFT_SETTLE_SEC) : clamp01((d.y + 6) / 26);
+        const alpha = settling ? clamp01(1 - d.settle / DRIFT_SETTLE_SEC) : clamp01((d.y + 6) / 24);
         const flip = settling ? 0.42 : 0.5 + 0.45 * Math.abs(Math.cos(nowSec * 1.5 * d.sway + d.phase));
-        drawLeaf(ctx, d.x, d.y, d.size, d.rot, flip, d.kind === 1, fallTone(d.tone, 1), ink, alpha * 0.95, false);
+        drawLeaf(ctx, d.x, d.y, d.size, d.rot, flip, d.kind === 1, fallTone(d.tone, 1), ink, alpha * 0.96, false);
       }
 
       for (const gl of gusts) {
-        const alpha = clamp01(1 - gl.life / gl.max) * 0.95;
+        const alpha = clamp01(1 - gl.life / gl.max) * 0.96;
         const flip = 0.45 + 0.5 * Math.abs(Math.cos(gl.life * 6));
-        drawLeaf(ctx, gl.x, gl.y, gl.size, gl.rot, flip, gl.kind === 1, fallTone(gl.tone, 1), ink, alpha, false);
+        drawLeaf(ctx, gl.x, gl.y, gl.size, gl.rot, flip, gl.kind === 1, fallTone(gl.hue ?? gl.tone, 1), ink, alpha, false);
       }
       ctx.globalAlpha = 1;
     },
   };
   skyProbes.set(engine, () => ({
-    ridgeHeights: pile.slice(),
+    ridgeHeights: leafCur.slice(),
     ambientCount: drift.length,
     transientCount: gusts.length,
     anchoredSpans: [],
+    settledLeafCount: settled.length,
   }));
   return engine;
 }
 
 /* ----------------------------------------------------------------------------
- * Spring: fallen blossom-petal clusters on mossy shoulders + grassy tufts
+ * Spring: mossy shoulders, wipeable cherry petals, sprouting pastel daisies
  * -------------------------------------------------------------------------- */
 
 interface SettledPetal {
@@ -2611,6 +2880,8 @@ interface SettledPetal {
   readonly tone: number;
   nudgeX: number;
   vX: number;
+  cleared: boolean;
+  regrowDelay: number;
 }
 
 interface RestingBlossom {
@@ -2619,6 +2890,26 @@ interface RestingBlossom {
   readonly r: number;
   readonly rot: number;
   readonly tone: number;
+  cleared: boolean;
+  regrowDelay: number;
+}
+
+interface SproutFlower {
+  readonly lx: number;
+  readonly rootLift: number;
+  readonly stemH: number;
+  readonly lean: number;
+  readonly r: number;
+  readonly petalCount: number;
+  readonly rot: number;
+  readonly tone: number;
+  readonly phase: number;
+  readonly leafSide: number;
+  readonly growRate: number;
+  growth: number;
+  regrowDelay: number;
+  sway: number;
+  swayV: number;
 }
 
 interface TuftBlade {
@@ -2645,8 +2936,8 @@ interface BudTwig {
   readonly lean: number;
 }
 
-const SPRING_DRIFT_COUNT = 6;
-const SPRING_MAX_BREEZE = 10;
+const SPRING_DRIFT_COUNT = 10;
+const SPRING_MAX_BREEZE = 44;
 
 function createSpringSkyEngine(): SeasonalSkyEngine {
   const rng = mulberry32(107);
@@ -2661,6 +2952,7 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
   let shoulders = computeShoulders(0, 16);
   let petals: SettledPetal[] = [];
   let blossoms: RestingBlossom[] = [];
+  let flowers: SproutFlower[] = [];
   let tufts: GrassTuft[] = [];
   let twigs: BudTwig[] = [];
   const drift: DriftPiece[] = [];
@@ -2693,6 +2985,7 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
     const r = mulberry32(577);
     petals = [];
     blossoms = [];
+    flowers = [];
     tufts = [];
     twigs = [];
     if (len <= edgePad * 2 + 40) return;
@@ -2727,6 +3020,8 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
           tone: Math.floor(rT * 4),
           nudgeX: 0,
           vX: 0,
+          cleared: false,
+          regrowDelay: 0,
         });
       }
       const blossomCount = shoulders.scale > 0.85 ? 2 : 1;
@@ -2738,6 +3033,8 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
           r: 4.4 + r() * 0.9,
           rot: r() * TAU,
           tone: (b + (side.out > 0 ? 1 : 0)) % 4,
+          cleared: false,
+          regrowDelay: 0,
         });
       }
       const tuftSpots = [side.c + side.out * side.w * 1.25, side.c - side.out * side.w * 1.75];
@@ -2760,24 +3057,67 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
       const twigLx = clampLx(side.c - side.out * side.w * 0.95);
       twigs.push({ lx: twigLx, rootLift: at(moss, twigLx) * 0.7, h: 11 + r() * 2.5, lean: side.out * (2.5 + r() * 1.5) });
     }
-    for (const f of [0.45, 0.58]) {
-      const lx = edgePad + f * (len - edgePad * 2);
-      petals.push({ lx, lift: 1.2, size: 3.2, rot: f * 9, flatten: 0.4, tone: f < 0.5 ? 0 : 2, nudgeX: 0, vX: 0 });
+    // Light sprinkling of fallen cherry blossom petals across the open center edge.
+    const centerSpan = len - edgePad * 2;
+    const centerPetals = Math.max(12, Math.min(24, Math.round(centerSpan * 0.032)));
+    for (let i = 0; i < centerPetals; i++) {
+      const f = 0.14 + (0.72 * (i + 0.15 + r() * 0.7)) / centerPetals;
+      const lx = edgePad + f * centerSpan;
+      if (at(pile, lx) > 2.2) continue;
+      petals.push({
+        lx,
+        lift: 0.9 + r() * 1.1,
+        size: 2.8 + r() * 1.0,
+        rot: r() * TAU,
+        flatten: 0.38 + r() * 0.2,
+        tone: Math.floor(r() * 4),
+        nudgeX: 0,
+        vX: 0,
+        cleared: false,
+        regrowDelay: 0,
+      });
     }
     petals.sort((a, b) => a.lift - b.lift);
+
+    // Sprouting pastel daisy meadow along the full composer top edge.
+    const rf = mulberry32(907);
+    const flowerCount = Math.max(10, Math.min(18, Math.round(centerSpan / 40)));
+    for (let i = 0; i < flowerCount; i++) {
+      const u = (i + 0.18 + rf() * 0.64) / flowerCount;
+      const lx = clampRange(edgePad + 14 + u * Math.max(10, centerSpan - 28), edgePad + 14, len - edgePad - 14);
+      const localMoss = at(moss, lx);
+      const initGrowth = i % 5 === 2 ? 0.52 + rf() * 0.34 : 1;
+      flowers.push({
+        lx,
+        rootLift: localMoss * 0.55,
+        stemH: 6.5 + rf() * 6.5,
+        lean: (rf() - 0.5) * 4.4,
+        r: 3.3 + rf() * 1.3,
+        petalCount: rf() < 0.5 ? 7 : 8,
+        rot: rf() * TAU,
+        tone: (i + Math.floor(rf() * 2)) % 5,
+        phase: rf() * TAU,
+        leafSide: rf() < 0.5 ? -1 : 1,
+        growRate: 0.42 + rf() * 0.26,
+        growth: initGrowth,
+        regrowDelay: 0,
+        sway: 0,
+        swayV: 0,
+      });
+    }
   }
 
   function respawnDrift(d: DriftPiece, initial: boolean): void {
     d.x = ridge.x + edgePad + rng() * Math.max(1, len - edgePad * 2);
-    d.y = initial ? 10 + rng() * Math.max(10, ridge.y - 40) : -8 - rng() * 70;
-    d.vx = 2 + rng() * 4;
-    d.vy = 7 + rng() * 4;
+    d.y = initial ? 8 + rng() * Math.max(10, ridge.y - 36) : -8 - rng() * 60;
+    d.vx = 2 + rng() * 5;
+    d.vy = 8 + rng() * 5;
     d.rot = rng() * TAU;
-    d.vRot = (rng() - 0.5) * 1.6;
-    d.size = 3.0 + rng() * 0.9;
+    d.vRot = (rng() - 0.5) * 1.8;
+    d.size = 3.0 + rng() * 1.0;
     d.phase = rng() * TAU;
     d.sway = 0.8 + rng() * 0.6;
-    d.kind = rng() < 0.2 ? 1 : 0;
+    d.kind = rng() < 0.22 ? 1 : 0;
     d.tone = Math.floor(rng() * 4);
     d.settle = -1;
   }
@@ -2804,20 +3144,29 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
     }
   }
 
-  function spawnBreeze(x: number, y: number, dir: number, strength: number): void {
+  function spawnBreeze(
+    x: number,
+    y: number,
+    dir: number,
+    strength: number,
+    daisyToneIdx?: number,
+    petalCount?: number,
+  ): void {
     if (breeze.length >= SPRING_MAX_BREEZE) return;
     breeze.push({
       x,
       y,
-      vx: dir * (12 + rng() * 20) * strength,
-      vy: -(10 + rng() * 16) * strength,
+      vx: dir * (18 + rng() * 28) * strength,
+      vy: -(14 + rng() * 22) * strength,
       rot: rng() * TAU,
-      vRot: (rng() - 0.5) * 5,
+      vRot: (rng() - 0.5) * 6,
       life: 0,
-      max: 1.2 + rng() * 0.6,
-      size: 2.9 + rng() * 0.9,
+      max: 1.0 + rng() * 0.65,
+      size: typeof daisyToneIdx === "number" ? 2.5 + rng() * 1.0 : 2.9 + rng() * 0.9,
       kind: 0,
       tone: Math.floor(rng() * 4),
+      daisyTone: daisyToneIdx,
+      petalCount,
     });
   }
 
@@ -2841,13 +3190,14 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
     resetPointerTracking() {
       lastPointerTimeSec = null;
     },
-    handlePointerMove(localX, localY, dx, dy, _isDragging, nowSec, dtOverrideSec) {
+    handlePointerMove(localX, localY, dx, dy, isDragging, nowSec, dtOverrideSec) {
       if (len <= edgePad * 2) return false;
       const dist = Math.hypot(dx, dy);
       if (dist < 0.25) return false;
       const dtSec = pointerDtSec(nowSec, lastPointerTimeSec, dtOverrideSec);
       lastPointerTimeSec = nowSec;
       const isFast = dist / dtSec >= FAST_SWEEP_SPEED_PX_PER_SEC;
+      const wipe = isFast || isDragging;
       const dir = dx >= 0 ? 1 : -1;
       let touched = false;
 
@@ -2856,14 +3206,14 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
         const dd = Math.hypot(d.x - localX, d.y - localY);
         if (dd < 46) {
           const inf = 1 - dd / 46;
-          d.vx += clampRange(dx * (isFast ? 3.6 : 1.4), -80, 80) * inf;
-          if (isFast) d.vy = Math.max(-18, d.vy - 10 * inf);
-          d.vRot += dir * inf * 1.6;
+          d.vx += clampRange(dx * (isFast ? 3.8 : 1.5), -85, 85) * inf;
+          if (isFast) d.vy = Math.max(-20, d.vy - 12 * inf);
+          d.vRot += dir * inf * 1.8;
           touched = true;
         }
       }
 
-      if (localY >= ridge.y - 28 && localY <= ridge.y + 10) {
+      if (localY >= ridge.y - 30 && localY <= ridge.y + 10) {
         for (const tuft of tufts) {
           const dd = Math.abs(ridge.x + tuft.lx - localX);
           if (dd >= 26) continue;
@@ -2871,30 +3221,83 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
           tuft.swayV += clampRange(dx, -30, 30) * (isFast ? 2.2 : 0.9) * inf;
           touched = true;
         }
-        const R = isFast ? 26 : 16;
+
+        // Sprouting pastel daisies: gentle sway on slow pass, wipe into fluttering pastel petals on sweep/drag.
+        for (const fl of flowers) {
+          if (fl.growth <= 0.12) continue;
+          const headX = ridge.x + fl.lx + fl.lean * fl.growth + fl.sway;
+          const headY = baseY(fl.lx) - fl.rootLift - fl.stemH * fl.growth;
+          const dd = Math.hypot(headX - localX, (headY - localY) * 0.78);
+          if (dd >= 26) continue;
+          if (wipe && fl.growth > 0.2) {
+            fl.growth = 0;
+            fl.regrowDelay = 2.8 + rng() * 3.8;
+            fl.sway = 0;
+            fl.swayV = 0;
+            const burst = 3 + (rng() < 0.45 ? 1 : 0);
+            for (let k = 0; k < burst; k++) {
+              spawnBreeze(headX, headY, dir, 0.85 + rng() * 0.45, fl.tone, k === 0 && rng() < 0.28 ? fl.petalCount : undefined);
+            }
+            touched = true;
+          } else {
+            const inf = 1 - dd / 26;
+            fl.swayV += clampRange(dx, -30, 30) * 1.0 * inf;
+            touched = true;
+          }
+        }
+
+        // Resting shoulder cherry blossoms: wipe into fluttering pink petals and regrow.
+        if (wipe) {
+          for (const bl of blossoms) {
+            if (bl.cleared) continue;
+            const bx = ridge.x + bl.lx;
+            const by = baseY(bl.lx) - bl.lift;
+            const dd = Math.hypot(bx - localX, (by - localY) * 0.75);
+            if (dd >= 28) continue;
+            bl.cleared = true;
+            bl.regrowDelay = 4.2 + rng() * 4.5;
+            spawnBreeze(bx, by, dir, 0.95);
+            spawnBreeze(bx, by, dir, 0.78);
+            touched = true;
+          }
+        }
+
+        const R = wipe ? 28 : 16;
+        let petalBurst = 0;
         for (const p of petals) {
+          if (p.cleared) continue;
           const wy = baseY(p.lx) - p.lift;
           const dd = Math.hypot(ridge.x + p.lx - localX, (wy - localY) * 0.7);
           if (dd >= R) continue;
-          p.vX += clampRange(dx, -40, 40) * (isFast ? 7 : 2.2) * (1 - dd / R);
+          if (wipe) {
+            p.cleared = true;
+            p.regrowDelay = 4.5 + rng() * 5.0;
+            p.nudgeX = 0;
+            p.vX = 0;
+            if (petalBurst < 3) {
+              spawnBreeze(ridge.x + p.lx, wy, dir, 0.85 + rng() * 0.35);
+              petalBurst++;
+            }
+          } else {
+            p.vX += clampRange(dx, -40, 40) * 2.2 * (1 - dd / R);
+          }
           touched = true;
         }
         if (isFast && touched && nowSec - lastBreezeAt > 0.06) {
           lastBreezeAt = nowSec;
           const lx = localX - ridge.x;
-          spawnBreeze(localX, baseY(lx) - at(pile, lx) * 0.8, dir, 1);
-          spawnBreeze(localX, baseY(lx) - at(pile, lx) * 0.6, dir, 0.8);
+          spawnBreeze(localX, baseY(lx) - at(pile, lx) * 0.8, dir, 0.9);
         }
       }
       return touched;
     },
     puff(count) {
       if (len <= edgePad * 2) return;
-      const n = Math.max(1, Math.min(6, count));
+      const n = Math.max(1, Math.min(8, count));
       for (let i = 0; i < n; i++) {
-        const left = rng() < 0.5;
-        const lx = (left ? shoulders.lc : shoulders.rc) + (rng() - 0.5) * (left ? shoulders.wl : shoulders.wr) * 1.6;
-        spawnBreeze(ridge.x + lx, baseY(lx) - at(pile, lx) * 0.8, rng() < 0.5 ? -1 : 1, 0.8);
+        const lx = edgePad + 12 + rng() * Math.max(1, len - edgePad * 2 - 24);
+        const daisy = i % 3 === 0 ? Math.floor(rng() * 5) : undefined;
+        spawnBreeze(ridge.x + lx, baseY(lx) - at(pile, lx) * 0.8, rng() < 0.5 ? -1 : 1, 0.8, daisy);
       }
     },
     clearPuffs() {
@@ -2909,6 +3312,18 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
       for (const p of petals) {
         p.nudgeX = 0;
         p.vX = 0;
+        p.cleared = false;
+        p.regrowDelay = 0;
+      }
+      for (const b of blossoms) {
+        b.cleared = false;
+        b.regrowDelay = 0;
+      }
+      for (const fl of flowers) {
+        fl.growth = 1;
+        fl.regrowDelay = 0;
+        fl.sway = 0;
+        fl.swayV = 0;
       }
       for (const t of tufts) {
         t.sway = 0;
@@ -2927,7 +3342,39 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
           t.swayV += (-18 * t.sway - 5 * t.swayV) * k;
           t.sway = clampRange(t.sway + t.swayV * k, -5, 5);
         }
+        for (const fl of flowers) {
+          if (fl.regrowDelay > 0) {
+            fl.regrowDelay = Math.max(0, fl.regrowDelay - dt);
+          } else if (fl.growth < 1) {
+            fl.growth = Math.min(1, fl.growth + fl.growRate * dt);
+          }
+          if (fl.sway !== 0 || fl.swayV !== 0) {
+            fl.swayV += (-20 * fl.sway - 5.2 * fl.swayV) * k;
+            fl.sway = clampRange(fl.sway + fl.swayV * k, -4.5, 4.5);
+            if (Math.abs(fl.sway) < 0.01 && Math.abs(fl.swayV) < 0.02) {
+              fl.sway = 0;
+              fl.swayV = 0;
+            }
+          }
+        }
+        for (const bl of blossoms) {
+          if (bl.cleared) {
+            bl.regrowDelay -= dt;
+            if (bl.regrowDelay <= 0) {
+              bl.cleared = false;
+              bl.regrowDelay = 0;
+            }
+          }
+        }
         for (const p of petals) {
+          if (p.cleared) {
+            p.regrowDelay -= dt;
+            if (p.regrowDelay <= 0) {
+              p.cleared = false;
+              p.regrowDelay = 0;
+            }
+            continue;
+          }
           if (p.vX === 0 && p.nudgeX === 0) continue;
           p.vX += (-24 * p.nudgeX - 7 * p.vX) * k;
           p.nudgeX = clampRange(p.nudgeX + p.vX * k, -6, 6);
@@ -2944,16 +3391,28 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
             continue;
           }
           d.vx = 3 + (d.vx - 3) * drag;
-          d.vy = 8 + (d.vy - 8) * drag;
-          d.x += (d.vx + Math.sin(nowSec * d.sway + d.phase) * 8) * dt;
+          d.vy = 9 + (d.vy - 9) * drag;
+          d.x += (d.vx + Math.sin(nowSec * d.sway + d.phase) * 9) * dt;
           d.y += d.vy * dt;
-          d.rot += (d.vRot + Math.sin(nowSec * 1.1 + d.phase) * 0.5) * dt;
+          d.rot += (d.vRot + Math.sin(nowSec * 1.1 + d.phase) * 0.55) * dt;
           const lx = d.x - ridge.x;
           if (lx >= edgePad && lx < len - edgePad) {
             const landY = baseY(lx) - at(pile, lx) * 0.85 - d.size * 0.3;
             if (d.y >= landY) {
               d.y = landY;
               d.settle = 0;
+              for (const p of petals) {
+                if (p.cleared && Math.abs(p.lx - lx) < 26) {
+                  p.cleared = false;
+                  p.regrowDelay = 0;
+                  break;
+                }
+              }
+              for (const fl of flowers) {
+                if (fl.regrowDelay > 0 && Math.abs(fl.lx - lx) < 30) {
+                  fl.regrowDelay = Math.max(0, fl.regrowDelay - 1.1);
+                }
+              }
               continue;
             }
           }
@@ -2967,9 +3426,9 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
             breeze.splice(i, 1);
             continue;
           }
-          bp.vy += 20 * dt;
+          bp.vy += 22 * dt;
           bp.vx *= Math.exp(-dt * 1.2);
-          bp.x += (bp.vx + Math.sin(bp.life * 4.5) * 5) * dt;
+          bp.x += (bp.vx + Math.sin(bp.life * 4.5) * 6) * dt;
           bp.y += bp.vy * dt;
           bp.rot += bp.vRot * dt;
         }
@@ -3032,10 +3491,48 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
         drawBud(ctx, midX - tw.lean * 0.7, midY - 3.6, 1.5, ang - (tw.lean > 0 ? 0.9 : -0.9), ink, 1);
       }
 
+      // Sprouting pastel daisies along the ridge.
+      for (const fl of flowers) {
+        if (fl.growth <= 0.04) continue;
+        const stemT = clamp01(fl.growth / 0.58);
+        const headT = clamp01((fl.growth - 0.38) / 0.62);
+        const x0 = ridge.x + fl.lx;
+        const y0 = baseY(fl.lx) - fl.rootLift + 0.8;
+        const wind = ambient * Math.sin(nowSec * 1.15 + fl.phase) * 0.85;
+        const topOffset = (fl.lean + fl.sway + wind) * stemT;
+        const tx = x0 + topOffset;
+        const ty = y0 - fl.stemH * stemT;
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = ink.grass[1];
+        ctx.lineWidth = 1.05;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo(x0 + topOffset * 0.35, y0 - fl.stemH * stemT * 0.55, tx, ty);
+        ctx.stroke();
+        if (stemT > 0.35) {
+          drawBlade(
+            ctx,
+            x0 + topOffset * 0.2,
+            y0 - fl.stemH * stemT * 0.22,
+            3.2 * stemT,
+            fl.leafSide * 3.1 * stemT,
+            1.35,
+            ink.grass[2],
+          );
+        }
+        if (headT > 0.06) {
+          const gentleRot = fl.rot + ambient * Math.sin(nowSec * 0.75 + fl.phase) * 0.08;
+          drawDaisy(ctx, tx, ty, fl.r, gentleRot, fl.petalCount, daisyTone(isDark, fl.tone), ink, 1, headT);
+        }
+      }
+
       for (const p of petals) {
+        if (p.cleared) continue;
         drawPetal(ctx, ridge.x + p.lx + p.nudgeX, baseY(p.lx) - p.lift, p.size, p.rot, p.flatten, petalTone(isDark, p.tone), 1);
       }
       for (const b of blossoms) {
+        if (b.cleared) continue;
         drawBlossom(ctx, ridge.x + b.lx, baseY(b.lx) - b.lift, b.r, b.rot, petalTone(isDark, b.tone), ink, 1, 0.82);
       }
       drawTuftLayer(2);
@@ -3053,7 +3550,17 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
       }
       for (const bp of breeze) {
         const alpha = clamp01(1 - bp.life / bp.max) * 0.95;
-        drawPetal(ctx, bp.x, bp.y, bp.size, bp.rot, 0.45 + 0.5 * Math.abs(Math.cos(bp.life * 6)), petalTone(isDark, bp.tone), alpha);
+        const flip = 0.45 + 0.5 * Math.abs(Math.cos(bp.life * 6));
+        if (typeof bp.daisyTone === "number") {
+          const dtone = daisyTone(isDark, bp.daisyTone);
+          if (typeof bp.petalCount === "number") {
+            drawDaisy(ctx, bp.x, bp.y, bp.size, bp.rot, bp.petalCount, dtone, ink, alpha, 1);
+          } else {
+            drawDaisyPetal(ctx, bp.x, bp.y, bp.size, bp.rot, flip, dtone, alpha);
+          }
+        } else {
+          drawPetal(ctx, bp.x, bp.y, bp.size, bp.rot, flip, petalTone(isDark, bp.tone), alpha);
+        }
       }
       ctx.globalAlpha = 1;
     },
@@ -3063,6 +3570,7 @@ function createSpringSkyEngine(): SeasonalSkyEngine {
     ambientCount: drift.length,
     transientCount: breeze.length,
     anchoredSpans: [],
+    sproutedFlowerCount: flowers.filter((fl) => fl.growth > 0.25).length,
   }));
   return engine;
 }
@@ -3124,10 +3632,8 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
   let cornerDrop = new Float32Array(0);
   let sandCur = new Float32Array(0);
   let sandTarget = new Float32Array(0);
-  let protect = new Uint8Array(0);
   let anchors: BeachAnchor[] = [];
   let blades: DuneBlade[] = [];
-  let spans: Array<{ startX: number; endX: number }> = [];
   let shoulders = computeShoulders(0, 16);
   const motes: SunMote[] = [];
   const grains: SandGrain[] = [];
@@ -3152,7 +3658,6 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
     shoulders = computeShoulders(len, edgePad);
     sandCur = new Float32Array(len);
     sandTarget = new Float32Array(len);
-    protect = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
       const taper = ridgeTaper(i, len, edgePad);
       const baseH = 4.8 + 0.45 * Math.sin(i * 0.047 + 0.6) + 0.25 * Math.sin(i * 0.16 + 2.1);
@@ -3162,7 +3667,6 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
     }
     anchors = [];
     blades = [];
-    spans = [];
     if (len <= edgePad * 2 + 60) return;
     const s = shoulders.scale;
     const { lc, rc } = shoulders;
@@ -3184,14 +3688,6 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
     for (const [dx, h, lean, light] of bladeDefs) {
       blades.push({ lx: grassX + dx * s, h: h * s, lean: lean * s, w: 1.6, phase: dx * 1.3, light });
     }
-    const markSpan = (a: number, b: number): void => {
-      const lo = Math.max(0, Math.floor(a));
-      const hi = Math.min(len - 1, Math.ceil(b));
-      for (let i = lo; i <= hi; i++) protect[i] = 1;
-      spans.push({ startX: lo, endX: hi });
-    };
-    for (const an of anchors) markSpan(an.lx - an.size - 5, an.lx + an.size + 5);
-    markSpan(grassX - 5 * s, grassX + 5 * s);
   }
 
   function initMotes(): void {
@@ -3273,19 +3769,19 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
         }
       }
 
-      // Winter-like sand sculpting on the open sand; shell & pebble shoulders stay anchored.
+      // Full-width sand sculpting: every column including both shoulders can be pushed or wiped cleanly away.
       const rx = Math.round(localX - ridge.x);
       if (rx < edgePad || rx >= len - edgePad) return touched;
-      const R = isFast ? 26 : 16;
+      const R = isFast ? 28 : 16;
       let moved = 0;
       for (let off = -R; off <= R; off++) {
         const xi = rx + off;
-        if (xi < edgePad || xi >= len - edgePad || protect[xi] === 1) continue;
+        if (xi < edgePad || xi >= len - edgePad) continue;
         const k = Math.cos((off / R) * (Math.PI / 2));
         const cur = sandCur[xi] ?? 0;
         const take = isFast
-          ? cur * Math.min(0.6, 0.45 * k * k)
-          : Math.min(Math.max(0, cur - 1), cur * (isDragging ? 0.3 : 0.16) * k * k);
+          ? cur * Math.min(0.74, 0.58 * k * k)
+          : Math.min(Math.max(0, cur - 0.8), cur * (isDragging ? 0.3 : 0.16) * k * k);
         if (take > 0.005) {
           sandCur[xi] = cur - take;
           moved += take;
@@ -3300,13 +3796,13 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
         let sumW = 0;
         for (let off = -12; off <= 12; off++) {
           const xi = Math.round(center + off);
-          if (xi < edgePad || xi >= len - edgePad || protect[xi] === 1) continue;
+          if (xi < edgePad || xi >= len - edgePad) continue;
           sumW += Math.exp((-off * off) / (2 * sigma * sigma));
         }
         if (sumW > 0) {
           for (let off = -12; off <= 12; off++) {
             const xi = Math.round(center + off);
-            if (xi < edgePad || xi >= len - edgePad || protect[xi] === 1) continue;
+            if (xi < edgePad || xi >= len - edgePad) continue;
             const wgt = Math.exp((-off * off) / (2 * sigma * sigma)) / sumW;
             const cap = SAND_MAX_HEIGHT * ridgeTaper(xi, len, edgePad);
             sandCur[xi] = Math.min(cap, (sandCur[xi] ?? 0) + moved * 0.9 * wgt);
@@ -3323,7 +3819,6 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
       if (len <= edgePad * 2) return;
       const keep = clamp01(retain);
       for (let i = edgePad; i < len - edgePad; i++) {
-        if (protect[i] === 1) continue;
         const cur = sandCur[i] ?? 0;
         const tgt = sandTarget[i] ?? 0;
         if (cur > tgt) sandCur[i] = tgt + (cur - tgt) * keep;
@@ -3359,9 +3854,8 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
       const pal = isDark ? SAND_DARK : SAND_LIGHT;
 
       if (dt > 0) {
-        // Angle-of-repose relaxation + gentle wind refill toward the resting berm.
+        // Angle-of-repose relaxation across the entire ridge + gentle wind refill toward the resting berm.
         for (let i = edgePad; i < len - edgePad - 1; i++) {
-          if (protect[i] === 1 || protect[i + 1] === 1) continue;
           const a = sandCur[i] ?? 0;
           const b = sandCur[i + 1] ?? 0;
           const diff = a - b;
@@ -3371,7 +3865,7 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
             sandCur[i + 1] = b + mv;
           }
         }
-        const refill = Math.min(1, dt * 0.12);
+        const refill = Math.min(1, dt * 0.085);
         for (let i = edgePad; i < len - edgePad; i++) {
           const cur = sandCur[i] ?? 0;
           sandCur[i] = cur + ((sandTarget[i] ?? 0) - cur) * refill;
@@ -3400,9 +3894,11 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
         }
       }
 
-      // Soft grounded shadows under the fuller dune shoulders.
-      drawGroundShadow(ctx, ridge.x + shoulders.lc, ridge.y + 1.2, shoulders.wl * 2.4, 3.2, pal.shadowRgb, pal.shadowAlpha);
-      drawGroundShadow(ctx, ridge.x + shoulders.rc, ridge.y + 1.2, shoulders.wr * 2.4, 3.2, pal.shadowRgb, pal.shadowAlpha);
+      // Soft grounded shadows scaled by live sand height so cleared shoulders leave zero dark smudges.
+      const shAL = pal.shadowAlpha * clamp01(heightAt(shoulders.lc) / 7);
+      const shAR = pal.shadowAlpha * clamp01(heightAt(shoulders.rc) / 7);
+      drawGroundShadow(ctx, ridge.x + shoulders.lc, ridge.y + 1.2, shoulders.wl * 2.4, 3.2, pal.shadowRgb, shAL);
+      drawGroundShadow(ctx, ridge.x + shoulders.rc, ridge.y + 1.2, shoulders.wr * 2.4, 3.2, pal.shadowRgb, shAR);
 
       // Sand body: warm cream crest -> golden midtone -> toasted umber base.
       const key = `${ridge.y}|${isDark ? 1 : 0}`;
@@ -3425,7 +3921,6 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
         ctx.beginPath();
         for (const rp of BERM_RIPPLES) {
           const cx = edgePad + rp.u * span;
-          if (protect[Math.round(cx)] === 1) continue;
           const h = heightAt(cx);
           if (h < rp.depth + 2.5) continue;
           let first = true;
@@ -3502,48 +3997,61 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
       ctx.lineWidth = 0.9;
       ctx.stroke();
 
-      // Shells & pebbles nestled INTO the sand (contact shadow, object, sand collar).
+      // Shells & pebbles nestled INTO the sand; fade smoothly and clamp collars above the composer lip when wiped.
       for (const an of anchors) {
-        const surf = baseY(an.lx) + 0.6 - heightAt(an.lx);
+        const h = heightAt(an.lx);
+        const vis = clamp01((h - 0.5) / 2.6);
+        if (vis <= 0.02) continue;
+        const lipY = baseY(an.lx) + 0.6;
+        const surf = lipY - h;
         const x = ridge.x + an.lx;
         // `sink` = fraction of the object hidden below the sand collar.
         const lift = an.kind === "scallop" ? 0.62 : an.kind === "conch" ? 0.42 : 0.4;
         const y = surf - an.size * (lift - an.sink * 0.5);
-        ctx.globalAlpha = 0.4;
+        ctx.globalAlpha = 0.4 * vis;
         ctx.fillStyle = `rgb(${pal.shadowRgb})`;
         ctx.beginPath();
         ctx.ellipse(x + 0.8, surf + 0.2, an.size * 1.25, an.size * 0.4, 0, 0, TAU);
         ctx.fill();
-        if (an.kind === "scallop") drawScallop(ctx, x, y, an.size, an.rot, SCALLOP_TONE, 1);
-        else if (an.kind === "conch") drawConch(ctx, x, y, an.size, an.rot, CONCH_TONE, 1);
-        else drawPebble(ctx, x, y, an.size, an.rot, pebbleTone(an.tone), 1);
-        const cw = an.size * 1.45;
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = sandGrad;
-        ctx.beginPath();
-        ctx.moveTo(x - cw, surf + 0.4);
-        ctx.quadraticCurveTo(x, surf - an.size * 0.3, x + cw, surf + 0.4);
-        ctx.lineTo(x + cw, surf + an.size * 1.6);
-        ctx.lineTo(x - cw, surf + an.size * 1.6);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = pal.crestLine;
-        ctx.lineWidth = 0.7;
-        ctx.globalAlpha = 0.8;
-        ctx.beginPath();
-        ctx.moveTo(x - cw * 0.8, surf + 0.5);
-        ctx.quadraticCurveTo(x, surf - an.size * 0.2, x + cw * 0.8, surf + 0.5);
-        ctx.stroke();
+        if (an.kind === "scallop") drawScallop(ctx, x, y, an.size, an.rot, SCALLOP_TONE, vis);
+        else if (an.kind === "conch") drawConch(ctx, x, y, an.size, an.rot, CONCH_TONE, vis);
+        else drawPebble(ctx, x, y, an.size, an.rot, pebbleTone(an.tone), vis);
+        const collarAlpha = clamp01((h - 1.4) / 3.0);
+        if (collarAlpha > 0.02) {
+          const cw = an.size * 1.45;
+          const collarBottom = Math.min(lipY, surf + Math.min(an.size * 1.1, h * 0.85));
+          ctx.globalAlpha = collarAlpha;
+          ctx.fillStyle = sandGrad;
+          ctx.beginPath();
+          ctx.moveTo(x - cw, Math.min(lipY, surf + 0.4));
+          ctx.quadraticCurveTo(x, surf - an.size * 0.3, x + cw, Math.min(lipY, surf + 0.4));
+          ctx.lineTo(x + cw, collarBottom);
+          ctx.lineTo(x - cw, collarBottom);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = pal.crestLine;
+          ctx.lineWidth = 0.7;
+          ctx.globalAlpha = 0.8 * collarAlpha;
+          ctx.beginPath();
+          ctx.moveTo(x - cw * 0.8, Math.min(lipY, surf + 0.5));
+          ctx.quadraticCurveTo(x, surf - an.size * 0.2, x + cw * 0.8, Math.min(lipY, surf + 0.5));
+          ctx.stroke();
+        }
       }
 
-      // Slender leaning dune-grass blades (gentle sway only while animating).
+      // Slender leaning dune-grass blades (scale smoothly with local sand height so cleared banks stay clean).
       const wind = dt > 0 ? Math.sin(nowSec * 1.1) * 1.1 : 0;
-      ctx.globalAlpha = 1;
       for (const b of blades) {
-        const rootY = baseY(b.lx) + 0.6 - heightAt(b.lx) + 1.2;
-        const sway = (grassSway + wind * (dt > 0 ? 1 + 0.3 * Math.sin(nowSec * 0.7 + b.phase) : 0)) * (b.h / 12);
-        drawBlade(ctx, ridge.x + b.lx, rootY, b.h, b.lean + sway, b.w, b.light ? pal.grass[1] : pal.grass[0]);
+        const h = heightAt(b.lx);
+        const vis = clamp01((h - 0.5) / 2.4);
+        if (vis <= 0.02) continue;
+        const rootY = baseY(b.lx) + 0.6 - h + Math.min(1.2, h * 0.35);
+        const bh = b.h * (0.4 + 0.6 * vis);
+        const sway = (grassSway + wind * (dt > 0 ? 1 + 0.3 * Math.sin(nowSec * 0.7 + b.phase) : 0)) * (bh / 12);
+        ctx.globalAlpha = vis;
+        drawBlade(ctx, ridge.x + b.lx, rootY, bh, b.lean * vis + sway, b.w, b.light ? pal.grass[1] : pal.grass[0]);
       }
+      ctx.globalAlpha = 1;
 
       // 3–4 whisper-tiny warm sun motes near the shoulders (no halos).
       ctx.fillStyle = pal.mote;
@@ -3572,7 +4080,7 @@ function createSummerSkyEngine(): SeasonalSkyEngine {
     ridgeHeights: sandCur.slice(),
     ambientCount: motes.length,
     transientCount: grains.length,
-    anchoredSpans: spans.map((sp) => ({ startX: sp.startX, endX: sp.endX })),
+    anchoredSpans: [],
   }));
   return engine;
 }

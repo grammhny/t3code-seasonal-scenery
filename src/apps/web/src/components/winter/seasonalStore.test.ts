@@ -625,11 +625,11 @@ describe("seasonalEngines", () => {
     }
   });
 
-  it("keeps the top edge calm: grounded shoulder piles, open center, and only a few drifting pieces", () => {
+  it("keeps the top edge balanced: grounded shoulder piles, rich fall carpet, sprouting spring meadow, and gentle drifting pieces", () => {
     const ridge = { x: 16, y: 116, w: 688, cornerRadiusPx: 16 };
     const limits: Record<NonWinterSeasonId, readonly [number, number]> = {
-      fall: [4, 6],
-      spring: [5, 7],
+      fall: [10, 14],
+      spring: [8, 12],
       summer: [3, 4],
     };
     for (const season of seasons) {
@@ -655,29 +655,35 @@ describe("seasonalEngines", () => {
         // Calm gentle sand dip in the middle of the berm.
         expect(Math.min(...centerSlice)).toBeGreaterThanOrEqual(3.5);
         expect(center).toBeLessThanOrEqual(6.5);
+      } else if (season === "fall") {
+        // Continuous accumulating leaf carpet across the full composer edge.
+        expect(Math.min(...centerSlice)).toBeGreaterThanOrEqual(3.0);
+        expect(center).toBeLessThanOrEqual(7.0);
+        expect(probe.settledLeafCount ?? 0).toBeGreaterThan(60);
       } else {
         expect(center).toBeLessThan(1);
+        expect(probe.sproutedFlowerCount ?? 0).toBeGreaterThanOrEqual(8);
       }
 
-      // Fast sweeps produce a light gust, never a particle storm.
+      // Fast sweeps produce a lively gust without unbounded particle growth.
       for (let i = 0; i < 20; i++) {
         engine.handlePointerMove(60 + i * 30, 108, 30, 0, false, 20 + i * 0.016, 0.016);
       }
       const after = probeSeasonalSkyEngine(engine);
-      expect(after?.transientCount ?? 0).toBeLessThanOrEqual(season === "summer" ? 40 : 10);
+      expect(after?.transientCount ?? 0).toBeLessThanOrEqual(season === "summer" ? 40 : 44);
     }
   });
 
-  it("sculpts the summer sand berm on open sand while shell & pebble shoulders stay anchored", () => {
+  it("wipes the entire summer sand berm including both shoulders with smooth slopes and gentle wind refill", () => {
     const ridge = { x: 16, y: 116, w: 688, cornerRadiusPx: 16 };
     const engine = createSeasonalSkyEngine("summer");
     engine.resize(720, 144, ridge);
     const before = probeSeasonalSkyEngine(engine);
     expect(before).not.toBeNull();
     if (!before) return;
-    expect(before.anchoredSpans.length).toBeGreaterThanOrEqual(6);
+    expect(before.anchoredSpans).toEqual([]);
 
-    // Slow drag rightward across open sand near the center.
+    // Slow drag rightward across open sand near the center sculpts a heap ahead.
     const lx = 330;
     for (let i = 0; i < 6; i++) {
       engine.handlePointerMove(ridge.x + lx + i, 112, 1, 0, true, 30 + i * 0.05, 0.05);
@@ -689,28 +695,89 @@ describe("seasonalEngines", () => {
     expect(under).toBeLessThan((before.ridgeHeights[lx] ?? 0) - 0.3);
     expect(ahead).toBeGreaterThan(Math.max(...before.ridgeHeights.slice(lx + 8, lx + 30)) + 0.3);
 
-    // Fast sweep straight over both decorated shoulders leaves anchored spans untouched.
-    for (let i = 0; i < 24; i++) {
-      engine.handlePointerMove(ridge.x + 20 + i * 28, 110, 28, 0, false, 40 + i * 0.016, 0.016);
+    // Repeated fast sweeps straight over BOTH decorated shoulders clear every column cleanly (no stuck blocks).
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 0; i < 36; i++) {
+        engine.handlePointerMove(ridge.x + 18 + i * 18, 110, 18, 0, false, 40 + pass + i * 0.016, 0.016);
+      }
     }
     const swept = probeSeasonalSkyEngine(engine);
     if (!swept) return;
-    for (const span of before.anchoredSpans) {
-      for (let x = span.startX; x <= span.endX; x++) {
-        expect(swept.ridgeHeights[x]).toBeCloseTo(before.ridgeHeights[x] ?? 0, 5);
-      }
+    const leftPeakBefore = Math.max(...before.ridgeHeights.slice(0, Math.floor(before.ridgeHeights.length * 0.3)));
+    const rightPeakBefore = Math.max(...before.ridgeHeights.slice(Math.floor(before.ridgeHeights.length * 0.7)));
+    const leftPeakAfter = Math.max(...swept.ridgeHeights.slice(0, Math.floor(swept.ridgeHeights.length * 0.3)));
+    const rightPeakAfter = Math.max(...swept.ridgeHeights.slice(Math.floor(swept.ridgeHeights.length * 0.7)));
+    expect(leftPeakAfter).toBeLessThan(leftPeakBefore * 0.35);
+    expect(rightPeakAfter).toBeLessThan(rightPeakBefore * 0.35);
+
+    // No cliff walls between adjacent columns.
+    let maxStep = 0;
+    for (let i = 16; i < swept.ridgeHeights.length - 17; i++) {
+      maxStep = Math.max(maxStep, Math.abs((swept.ridgeHeights[i] ?? 0) - (swept.ridgeHeights[i + 1] ?? 0)));
     }
+    expect(maxStep).toBeLessThan(2.0);
 
     // Wind gently refills the berm toward its resting profile.
     const refillMock = createMockCanvasContext();
     for (let i = 0; i < 120; i++) engine.stepAndDraw(refillMock.ctx, 50 + i * 0.05, 0.05, true);
     const refilled = probeSeasonalSkyEngine(engine);
-    expect(Math.abs((refilled?.ridgeHeights[lx] ?? 0) - (before.ridgeHeights[lx] ?? 0))).toBeLessThan(
-      Math.abs(under - (before.ridgeHeights[lx] ?? 0)),
-    );
+    expect(Math.max(...(refilled?.ridgeHeights.slice(0, 200) ?? [0]))).toBeGreaterThan(leftPeakAfter + 1.0);
 
     engine.reset();
     const reset = probeSeasonalSkyEngine(engine);
     expect(reset?.ridgeHeights[lx]).toBeCloseTo(before.ridgeHeights[lx] ?? 0, 5);
+  });
+
+  it("sprouts pastel spring daisies that wipe cleanly into fluttering petals and regrow", () => {
+    const ridge = { x: 16, y: 116, w: 688, cornerRadiusPx: 16 };
+    const engine = createSeasonalSkyEngine("spring");
+    engine.resize(720, 144, ridge);
+    const before = probeSeasonalSkyEngine(engine);
+    expect(before).not.toBeNull();
+    const initialFlowers = before?.sproutedFlowerCount ?? 0;
+    expect(initialFlowers).toBeGreaterThanOrEqual(8);
+
+    // Fast sweep across the ridge wipes sprouted daisies and petals into fluttering breeze particles.
+    for (let i = 0; i < 28; i++) {
+      engine.handlePointerMove(ridge.x + 20 + i * 24, 108, 24, 0, false, 15 + i * 0.016, 0.016);
+    }
+    const swept = probeSeasonalSkyEngine(engine);
+    expect(swept?.sproutedFlowerCount ?? initialFlowers).toBeLessThan(initialFlowers * 0.4);
+    expect(swept?.transientCount ?? 0).toBeGreaterThan(0);
+
+    // Over time, wiped daisies sprout back smoothly.
+    const mock = createMockCanvasContext();
+    for (let i = 0; i < 220; i++) engine.stepAndDraw(mock.ctx, 20 + i * 0.05, 0.05, true);
+    const regrown = probeSeasonalSkyEngine(engine);
+    expect(regrown?.sproutedFlowerCount ?? 0).toBeGreaterThan(swept?.sproutedFlowerCount ?? 0);
+  });
+
+  it("accumulates a continuous fall leaf layer as leaves land, supports raking, and sweeps cleanly away", () => {
+    const ridge = { x: 16, y: 116, w: 688, cornerRadiusPx: 16 };
+    const engine = createSeasonalSkyEngine("fall");
+    engine.resize(720, 144, ridge);
+    const before = probeSeasonalSkyEngine(engine);
+    expect(before).not.toBeNull();
+    const volBefore = (before?.ridgeHeights ?? new Float32Array(0)).reduce((a, b) => a + b, 0);
+    const leavesBefore = before?.settledLeafCount ?? 0;
+
+    // Run several seconds of calm snowfall-style leaf fall; leaves visibly accumulate.
+    const mock = createMockCanvasContext();
+    for (let i = 0; i < 300; i++) engine.stepAndDraw(mock.ctx, 5 + i * 0.05, 0.05, true);
+    const accumulated = probeSeasonalSkyEngine(engine);
+    const volAfter = (accumulated?.ridgeHeights ?? new Float32Array(0)).reduce((a, b) => a + b, 0);
+    expect(volAfter).toBeGreaterThan(volBefore + 5);
+    expect(accumulated?.settledLeafCount ?? 0).toBeGreaterThan(leavesBefore);
+
+    // Fast sweep across the ridge clears leaf volume down and launches flying maple/oak gusts.
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < 30; i++) {
+        engine.handlePointerMove(ridge.x + 20 + i * 22, 110, 22, 0, false, 30 + pass + i * 0.016, 0.016);
+      }
+    }
+    const swept = probeSeasonalSkyEngine(engine);
+    const volSwept = (swept?.ridgeHeights ?? new Float32Array(0)).reduce((a, b) => a + b, 0);
+    expect(volSwept).toBeLessThan(volAfter * 0.55);
+    expect(swept?.transientCount ?? 0).toBeGreaterThan(0);
   });
 });
