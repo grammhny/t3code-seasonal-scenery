@@ -2,6 +2,19 @@
 
 All notable changes to T3 Seasonal Scenery are documented in this file.
 
+## `v2.2.2` — 2026-12-19
+
+### Fixed
+- **Continuous multi-line frost clearance envelopes (left & right):**
+  - Replaced independent per-line retreat pill cutouts with contiguous multi-line side envelopes (`buildTextRetreatEnvelopes` + `smoothOuterSideProfile` + `sampleTextEnvelopeAtY` + `textRetreatVisibilityForEnvelopes`) that smooth left and right profiles independently, bridge inter-line gaps without pinching ice wedges between neighboring lines, stay strictly outer-safe (`never cutting into any line`), and decompose fading/wrapped rows into continuous super-level envelopes.
+  - Upgraded `softClearEasedTextEnvelopes` to trace a Minkowski-dilated `10px` C1-feathered contour (`8` smoothstep steps) around each grouped envelope while preserving lone-line local clearance, distant cracks, deep-indent separation, short trailing lines, snowman locking/flick, and controls.
+  - Updated `collectTextNodeLineRects` and `measureTextareaWrappedLines` so leading-space/tab indentation produces accurate visual line-start X coordinates.
+
+### Verified
+- Sanitized Scenery unit tests (`winterSceneryEngine.test.ts` 17/17, `seasonalStore.test.ts` 17/17): 34/34 passed.
+- Headless BEFORE (`v2.2.1`) vs AFTER comparison (1/2/4 lines, indented starts, ragged ends + short tail, backspace return, snowman idle/flick, controls): left & right inter-line gap alpha dropped to `0` (`0` nonzero pixels across all measured gaps), `leftContour` mean step dropped `0.358 → 0.123 px`, `topRightHero` & `bottomRightSend` diffs `0 px` on `empty → "a"`.
+- `git apply --check` passed on a clean detached checkout of pinned base `6da2eccc26c15a661ef1247c0630867f341a4308`.
+
 ## `v2.2.1` — 2026-12-19
 
 ### Fixed

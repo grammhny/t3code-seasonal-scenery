@@ -649,23 +649,68 @@ function collectTextNodeLineRects(
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
+  const canSlice = typeof range.setStart === "function" && typeof range.setEnd === "function";
   let node = walker.nextNode();
   while (node) {
-    if ((node.textContent || "").trim().length > 0) {
+    const text = node.textContent || "";
+    if (text.trim().length > 0) {
       const parent = node.parentElement;
       if (!parent || isElementVisible(parent, card)) {
         try {
-          range.selectNodeContents(node);
-          const clientRects = range.getClientRects();
-          for (let i = 0; i < clientRects.length; i++) {
-            const cr = clientRects[i];
-            if (!cr || cr.width <= 0.5 || cr.height <= 0.5) continue;
-            rawRects.push({
-              left: cr.left - cardRect.left,
-              top: cr.top - cardRect.top,
-              right: cr.right - cardRect.left,
-              bottom: cr.bottom - cardRect.top,
-            });
+          if (!canSlice) {
+            range.selectNodeContents(node);
+            const clientRects = range.getClientRects();
+            for (let i = 0; i < clientRects.length; i++) {
+              const cr = clientRects[i];
+              if (!cr || cr.width <= 0.5 || cr.height <= 0.5) continue;
+              rawRects.push({
+                left: cr.left - cardRect.left,
+                top: cr.top - cardRect.top,
+                right: cr.right - cardRect.left,
+                bottom: cr.bottom - cardRect.top,
+              });
+            }
+          } else {
+            let segStart = 0;
+            while (segStart <= text.length) {
+              const nlIdx = text.indexOf("\n", segStart);
+              const segEnd = nlIdx === -1 ? text.length : nlIdx;
+              let trimmedStart = segStart;
+              while (
+                trimmedStart < segEnd &&
+                (text[trimmedStart] === " " ||
+                  text[trimmedStart] === "\t" ||
+                  text[trimmedStart] === "\r")
+              ) {
+                trimmedStart++;
+              }
+              let trimmedEnd = segEnd;
+              while (
+                trimmedEnd > trimmedStart &&
+                (text[trimmedEnd - 1] === " " ||
+                  text[trimmedEnd - 1] === "\t" ||
+                  text[trimmedEnd - 1] === "\r")
+              ) {
+                trimmedEnd--;
+              }
+              if (trimmedEnd > trimmedStart) {
+                range.setStart(node, trimmedStart);
+                range.setEnd(node, trimmedEnd);
+                const clientRects = range.getClientRects();
+                for (let i = 0; i < clientRects.length; i++) {
+                  const cr = clientRects[i];
+                  if (!cr || cr.width <= 0.5 || cr.height <= 0.5) continue;
+                  rawRects.push({
+                    left: cr.left - cardRect.left,
+                    top: cr.top - cardRect.top,
+                    right: cr.right - cardRect.left,
+                    bottom: cr.bottom - cardRect.top,
+                  });
+                }
+              }
+              if (nlIdx === -1) break;
+              segStart = nlIdx + 1;
+            }
           }
         } catch {
           // Ignore range errors on detached nodes.
@@ -895,30 +940,59 @@ function measureTextareaWrappedLines(
   text: string,
   maxWidth: number,
   measureCtx: CanvasRenderingContext2D | null,
-): Array<{ readonly width: number; readonly lastSegWidth: number }> {
+): Array<{ readonly leftOffset: number; readonly width: number; readonly lastSegWidth: number }> {
   const safeMax = Math.max(24, maxWidth);
   const measureWidth = (s: string): number =>
     measureCtx ? measureCtx.measureText(s).width : s.length * 8;
   const paragraphs = text.split(/\r?\n/);
-  const result: Array<{ readonly width: number; readonly lastSegWidth: number }> = [];
+  const result: Array<{
+    readonly leftOffset: number;
+    readonly width: number;
+    readonly lastSegWidth: number;
+  }> = [];
 
   for (const para of paragraphs) {
     if (para.length === 0) {
-      result.push({ width: 0, lastSegWidth: 0 });
+      result.push({ leftOffset: 0, width: 0, lastSegWidth: 0 });
       continue;
     }
-    const tokens = para.split(/(\s+)/);
+    const leadMatch = para.match(/^[ \t]+/);
+    const leadingWs = leadMatch ? leadMatch[0] : "";
+    const leadingOffset = leadingWs ? Math.min(safeMax * 0.8, measureWidth(leadingWs)) : 0;
+    const body = para.slice(leadingWs.length);
+    if (body.length === 0) {
+      result.push({
+        leftOffset: 0,
+        width: 0,
+        lastSegWidth: Math.min(safeMax, leadingOffset),
+      });
+      continue;
+    }
+
+    const tokens = body.split(/(\s+)/);
     let currentLine = "";
+    let isFirstVisualLine = true;
+    const pushLine = (rawLine: string, useLeading: boolean): void => {
+      const startOff = useLeading ? leadingOffset : 0;
+      const trimmedEnd = rawLine.trimEnd();
+      const visWidth =
+        trimmedEnd.length > 0
+          ? Math.min(Math.max(0, safeMax - startOff), measureWidth(trimmedEnd))
+          : 0;
+      const lastSegWidth = Math.min(safeMax, startOff + measureWidth(rawLine));
+      result.push({ leftOffset: startOff, width: visWidth, lastSegWidth });
+    };
+
     for (const token of tokens) {
       if (!token) continue;
+      const lineOffset = isFirstVisualLine ? leadingOffset : 0;
+      const availW = Math.max(16, safeMax - lineOffset);
       const candidate = currentLine + token;
-      if (currentLine.length === 0 || measureWidth(candidate) <= safeMax) {
+      if (currentLine.length === 0 || measureWidth(candidate) <= availW) {
         currentLine = candidate;
       } else {
-        result.push({
-          width: Math.min(safeMax, measureWidth(currentLine.trimEnd())),
-          lastSegWidth: Math.min(safeMax, measureWidth(currentLine)),
-        });
+        pushLine(currentLine, isFirstVisualLine);
+        isFirstVisualLine = false;
         currentLine = token.trimStart();
         while (currentLine.length > 1 && measureWidth(currentLine) > safeMax) {
           let lo = 1;
@@ -933,18 +1007,12 @@ function measureTextareaWrappedLines(
               hi = mid - 1;
             }
           }
-          result.push({
-            width: Math.min(safeMax, measureWidth(currentLine.slice(0, fit))),
-            lastSegWidth: Math.min(safeMax, measureWidth(currentLine.slice(0, fit))),
-          });
+          pushLine(currentLine.slice(0, fit), false);
           currentLine = currentLine.slice(fit);
         }
       }
     }
-    result.push({
-      width: Math.min(safeMax, measureWidth(currentLine.trimEnd())),
-      lastSegWidth: Math.min(safeMax, measureWidth(currentLine)),
-    });
+    pushLine(currentLine, isFirstVisualLine);
   }
   return result;
 }
@@ -999,9 +1067,9 @@ function measureEditorTypedTextAndCaret(
       const top = baseTop + i * lineHeight;
       const h = lineHeight + padY * 2;
       const z = clampRectToCard(
-        baseLeft - padX,
+        baseLeft + seg.leftOffset - padX,
         top - padY,
-        baseLeft + seg.width + padX,
+        baseLeft + seg.leftOffset + seg.width + padX,
         top + lineHeight + padY,
         Math.min(h * 0.5, 8),
         "text",

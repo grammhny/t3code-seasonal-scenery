@@ -150,6 +150,24 @@ export interface EasedTextZone {
   readonly h: number;
   readonly r: number;
   readonly strength: number;
+  readonly kind?: "line" | "caret" | undefined;
+}
+
+export interface TextRetreatEnvelopeSample {
+  readonly y: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+export interface TextRetreatEnvelope {
+  readonly yTop: number;
+  readonly yBot: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly strength: number;
+  readonly clearStrength: number;
+  readonly kind: "line" | "caret";
+  readonly samples: readonly TextRetreatEnvelopeSample[];
 }
 
 export interface TextRetreatField {
@@ -429,9 +447,541 @@ export const DEFAULT_TEXT_RETREAT_RX = 36;
 export const DEFAULT_TEXT_RETREAT_RY = 11;
 
 /**
- * Smooth anisotropic visibility multiplier around active eased text/caret zones.
+ * Smooths an outward-positive per-row side profile without ever moving inward
+ * past any line (`result[i] >= values[i]`). Pass `right` directly for the right
+ * side and `-left` (then negate) for the left side.
+ */
+function smoothOuterSideProfile(
+  values: readonly number[],
+  yCenters: readonly number[],
+  strengths: readonly number[],
+): number[] {
+  const n = values.length;
+  if (n <= 1) return values.slice();
+
+  // Pass 1: bridge interior valleys up to 2 rows wide using linearly interpolated chords.
+  const out = values.slice();
+  for (let i = 0; i < n; i++) {
+    const vi = values[i] ?? 0;
+    const yi = yCenters[i] ?? 0;
+    for (let da = 1; da <= 2; da++) {
+      const a = i - da;
+      if (a < 0) continue;
+      const va = values[a] ?? 0;
+      const ya = yCenters[a] ?? 0;
+      const sa = strengths[a] ?? 1;
+      for (let db = 1; db <= 2; db++) {
+        const b = i + db;
+        if (b >= n) continue;
+        const vb = values[b] ?? 0;
+        const yb = yCenters[b] ?? 0;
+        const sb = strengths[b] ?? 1;
+        const t = (yi - ya) / Math.max(1, yb - ya);
+        const bridge = va + (vb - va) * t;
+        const dBridge = bridge - vi;
+        if (dBridge > 0) {
+          const dStep = Math.max(dBridge, va - vi, vb - vi);
+          const aff = 1 - smoothstep(48, 104, dStep);
+          const wStr = Math.min(sa, sb);
+          const cand = vi + dBridge * aff * 0.85 * wStr;
+          if (cand > (out[i] ?? vi)) out[i] = cand;
+        }
+      }
+    }
+  }
+
+  // Pass 2: gentle one-sided neighbor pull for open ends and staircases.
+  const next = out.slice();
+  for (let i = 0; i < n; i++) {
+    const oi = out[i] ?? 0;
+    for (let dj = -1; dj <= 1; dj += 2) {
+      const j = i + dj;
+      if (j < 0 || j >= n) continue;
+      const oj = out[j] ?? 0;
+      const delta = oj - oi;
+      if (delta > 0) {
+        const aff = 1 - smoothstep(38, 84, delta);
+        const sj = strengths[j] ?? 1;
+        const cand = oi + delta * aff * 0.35 * sj;
+        if (cand > (next[i] ?? oi)) next[i] = cand;
+      }
+    }
+  }
+  return next;
+}
+
+interface EnvelopeRow {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bot: number;
+  readonly h: number;
+  readonly cy: number;
+  readonly strength: number;
+}
+
+function buildSingleLevelEnvelope(
+  rows: readonly EnvelopeRow[],
+  strength: number,
+  clearStrength: number,
+  kind: "line" | "caret",
+): TextRetreatEnvelope {
+  const n = rows.length;
+  const first = rows[0]!;
+  const last = rows[n - 1]!;
+  const yTop = first.top;
+  const yBot = last.bot;
+  const yCenters = rows.map((row) => row.cy);
+  const rowStrengths = rows.map((row) => row.strength);
+
+  const envRight =
+    n === 1
+      ? [first.right]
+      : smoothOuterSideProfile(
+          rows.map((row) => row.right),
+          yCenters,
+          rowStrengths,
+        );
+  const envLeft =
+    n === 1
+      ? [first.left]
+      : smoothOuterSideProfile(
+          rows.map((row) => -row.left),
+          yCenters,
+          rowStrengths,
+        ).map((v) => -v);
+
+  const evalSideOutward = (y: number, envOut: readonly number[]): number => {
+    let val = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const row = rows[i]!;
+      const eCur = envOut[i] ?? 0;
+      if (y >= row.top && y <= row.bot && eCur > val) {
+        val = eCur;
+      }
+    }
+    for (let i = 0; i < n - 1; i++) {
+      const cur = rows[i]!;
+      const nxt = rows[i + 1]!;
+      const eCur = envOut[i] ?? 0;
+      const eNext = envOut[i + 1] ?? 0;
+      const gap = Math.max(0, nxt.top - cur.bot);
+
+      if (eCur >= eNext) {
+        // Bridge the vertical gap so ice never wedges between consecutive lines.
+        if (y >= cur.bot && y <= nxt.top) {
+          const tGap = gap > 0 ? clamp01((y - cur.bot) / gap) : 0;
+          const diff = eCur - eNext;
+          const smallBlend = 1 - smoothstep(42, 92, diff);
+          const slopeSpan = Math.min(14, Math.max(gap + 4, 0.55 * nxt.h));
+          const dy = y - cur.bot;
+          const xSmall = eNext + diff * (1 - smoothstep(0, slopeSpan, dy));
+          const filletR = Math.min(8, 0.4 * nxt.h, diff * 0.5);
+          const xFillet =
+            dy < filletR
+              ? eNext +
+                filletR -
+                Math.sqrt(Math.max(0, filletR * filletR - (filletR - dy) * (filletR - dy)))
+              : eNext;
+          const bridgeFloor = Math.max(eNext, eCur * (1 - tGap) + eNext * tGap);
+          const v = Math.max(bridgeFloor, xFillet + (xSmall - xFillet) * smallBlend);
+          if (v > val) val = v;
+        } else if (y > cur.bot && y <= nxt.bot) {
+          const diff = eCur - eNext;
+          if (diff > 0.01) {
+            const dy = y - cur.bot;
+            const smallBlend = 1 - smoothstep(42, 92, diff);
+            const slopeSpan = Math.min(14, Math.max(gap + 4, 0.55 * nxt.h));
+            const xSmall = eNext + diff * (1 - smoothstep(0, slopeSpan, dy));
+            const filletR = Math.min(8, 0.4 * nxt.h, diff * 0.5);
+            const xFillet =
+              dy < filletR
+                ? eNext +
+                  filletR -
+                  Math.sqrt(Math.max(0, filletR * filletR - (filletR - dy) * (filletR - dy)))
+                : eNext;
+            const v = xFillet + (xSmall - xFillet) * smallBlend;
+            if (v > val) val = v;
+          }
+        }
+      } else {
+        // Stepping outward going down: bridge gap and mirror upward taper onto the upper row.
+        if (y >= cur.bot && y <= nxt.top) {
+          const diff = eNext - eCur;
+          const dyUp = nxt.top - y;
+          const smallBlend = 1 - smoothstep(42, 92, diff);
+          const slopeSpan = Math.min(14, Math.max(gap + 4, 0.55 * cur.h));
+          const xSmall = eCur + diff * (1 - smoothstep(0, slopeSpan, dyUp));
+          const filletR = Math.min(8, 0.4 * cur.h, diff * 0.5);
+          const xFillet =
+            dyUp < filletR
+              ? eCur +
+                filletR -
+                Math.sqrt(Math.max(0, filletR * filletR - (filletR - dyUp) * (filletR - dyUp)))
+              : eCur;
+          const tGap = gap > 0 ? clamp01((nxt.top - y) / gap) : 0;
+          const bridgeFloor = Math.max(eCur, eNext * (1 - tGap) + eCur * tGap);
+          const v = Math.max(bridgeFloor, xFillet + (xSmall - xFillet) * smallBlend);
+          if (v > val) val = v;
+        } else if (y >= cur.top && y < nxt.top) {
+          const diff = eNext - eCur;
+          if (diff > 0.01) {
+            const dyUp = nxt.top - y;
+            const smallBlend = 1 - smoothstep(42, 92, diff);
+            const slopeSpan = Math.min(14, Math.max(gap + 4, 0.55 * cur.h));
+            const xSmall = eCur + diff * (1 - smoothstep(0, slopeSpan, dyUp));
+            const filletR = Math.min(8, 0.4 * cur.h, diff * 0.5);
+            const xFillet =
+              dyUp < filletR
+                ? eCur +
+                  filletR -
+                  Math.sqrt(Math.max(0, filletR * filletR - (filletR - dyUp) * (filletR - dyUp)))
+                : eCur;
+            const v = xFillet + (xSmall - xFillet) * smallBlend;
+            if (v > val) val = v;
+          }
+        }
+      }
+    }
+    if (!Number.isFinite(val)) {
+      return y <= yTop ? (envOut[0] ?? 0) : (envOut[n - 1] ?? 0);
+    }
+    return val;
+  };
+
+  const negEnvLeft = envLeft.map((v) => -v);
+  const rawYs: number[] = [];
+  for (let y = yTop; y < yBot; y += 2) {
+    rawYs.push(y);
+  }
+  rawYs.push(yBot);
+  for (const row of rows) {
+    rawYs.push(row.top, row.bot);
+  }
+  rawYs.sort((a, b) => a - b);
+
+  const ys: number[] = [];
+  for (const y of rawYs) {
+    const prev = ys[ys.length - 1];
+    if (prev === undefined || y - prev > 0.25) {
+      ys.push(y);
+    }
+  }
+  if ((ys[ys.length - 1] ?? yTop) < yBot - 0.01) {
+    ys.push(yBot);
+  }
+
+  const rCapTop = Math.min(
+    6,
+    0.35 * first.h,
+    0.35 * Math.max(0, (envRight[0] ?? first.right) - (envLeft[0] ?? first.left)),
+    kind === "caret" ? 3 : 6,
+  );
+  const rCapBot = Math.min(
+    6,
+    0.35 * last.h,
+    0.35 * Math.max(0, (envRight[n - 1] ?? last.right) - (envLeft[n - 1] ?? last.left)),
+    kind === "caret" ? 3 : 6,
+  );
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  const samples: TextRetreatEnvelopeSample[] = ys.map((y) => {
+    let left = -evalSideOutward(y, negEnvLeft);
+    let right = evalSideOutward(y, envRight);
+
+    // Gentle rounding strictly on the outer top/bottom cap edges (never interior rows).
+    const dyTop = y - yTop;
+    if (rCapTop > 0.5 && dyTop < rCapTop) {
+      const dx =
+        rCapTop - Math.sqrt(Math.max(0, rCapTop * rCapTop - (rCapTop - dyTop) * (rCapTop - dyTop)));
+      const maxInset = Math.max(0, (right - left) * 0.45);
+      const inset = Math.min(dx, maxInset);
+      left += inset;
+      right -= inset;
+    }
+    const dyBot = yBot - y;
+    if (rCapBot > 0.5 && dyBot < rCapBot) {
+      const dx =
+        rCapBot - Math.sqrt(Math.max(0, rCapBot * rCapBot - (rCapBot - dyBot) * (rCapBot - dyBot)));
+      const maxInset = Math.max(0, (right - left) * 0.45);
+      const inset = Math.min(dx, maxInset);
+      left += inset;
+      right -= inset;
+    }
+
+    if (left < minX) minX = left;
+    if (right > maxX) maxX = right;
+    return { y, left, right };
+  });
+
+  if (!Number.isFinite(minX)) minX = first.left;
+  if (!Number.isFinite(maxX)) maxX = first.right;
+
+  return {
+    yTop,
+    yBot,
+    minX,
+    maxX,
+    strength,
+    clearStrength,
+    kind,
+    samples,
+  };
+}
+
+export function sampleTextEnvelopeAtY(
+  env: TextRetreatEnvelope,
+  y: number,
+): { readonly left: number; readonly right: number } {
+  const samples = env.samples;
+  const count = samples.length;
+  if (count === 0) return { left: env.minX, right: env.maxX };
+  if (count === 1 || y <= (samples[0]?.y ?? env.yTop)) {
+    const s0 = samples[0]!;
+    return { left: s0.left, right: s0.right };
+  }
+  const last = samples[count - 1]!;
+  if (y >= last.y) {
+    return { left: last.left, right: last.right };
+  }
+  let lo = 0;
+  let hi = count - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((samples[mid]?.y ?? 0) <= y) lo = mid;
+    else hi = mid;
+  }
+  const a = samples[lo]!;
+  const b = samples[hi]!;
+  const span = b.y - a.y;
+  const t = span > 1e-6 ? clamp01((y - a.y) / span) : 0;
+  return {
+    left: a.left + (b.left - a.left) * t,
+    right: a.right + (b.right - a.right) * t,
+  };
+}
+
+/**
+ * Groups contiguous multi-line text rects into smooth outer side envelopes (left and
+ * right smoothed independently) with super-level decomposition so fading/wrapped rows
+ * transition continuously with zero seam snaps.
+ */
+export function buildTextRetreatEnvelopes(
+  zones: readonly EasedTextZone[] | undefined,
+): TextRetreatEnvelope[] {
+  if (!zones || zones.length === 0) return [];
+  const lineZones: EasedTextZone[] = [];
+  const caretZones: EasedTextZone[] = [];
+  for (const z of zones) {
+    if (z.strength <= 0.004 || z.w <= 0.5 || z.h <= 0.5) continue;
+    if (z.kind === "caret") caretZones.push(z);
+    else lineZones.push(z);
+  }
+
+  const envelopes: TextRetreatEnvelope[] = [];
+  if (lineZones.length > 0) {
+    const sorted = [...lineZones].sort((a, b) => a.y - b.y || a.x - b.x);
+    const blocks: EasedTextZone[][] = [];
+    for (const z of sorted) {
+      const curBlock = blocks[blocks.length - 1];
+      if (!curBlock) {
+        blocks.push([z]);
+        continue;
+      }
+      const prev = curBlock[curBlock.length - 1]!;
+      const avgH = 0.5 * (prev.h + z.h);
+      const gap = z.y - (prev.y + prev.h);
+      if (gap > Math.max(14, 0.72 * avgH)) {
+        blocks.push([z]);
+      } else {
+        curBlock.push(z);
+      }
+    }
+
+    for (const block of blocks) {
+      const entries = block.map((z) => ({
+        zone: z,
+        q: Math.max(0.02, Math.min(1, Math.round(z.strength * 50) / 50)),
+      }));
+      const uniqueQs = Array.from(new Set(entries.map((e) => e.q))).sort((a, b) => a - b);
+
+      if (uniqueQs.length === 1) {
+        const s = block.reduce((acc, z) => Math.max(acc, z.strength), 0);
+        const rows: EnvelopeRow[] = block.map((z) => ({
+          left: z.x,
+          right: z.x + z.w,
+          top: z.y,
+          bot: z.y + z.h,
+          h: z.h,
+          cy: z.y + z.h * 0.5,
+          strength: s > 1e-4 ? clamp01(z.strength / s) : 1,
+        }));
+        envelopes.push(buildSingleLevelEnvelope(rows, s, s, "line"));
+      } else {
+        let prevS = 0;
+        for (const levelQ of uniqueQs) {
+          const sub = entries.filter((e) => e.q >= levelQ);
+          if (sub.length === 0) continue;
+          const levelS = levelQ;
+          const clearStrength = clamp01((levelS - prevS) / Math.max(1e-4, 1 - prevS));
+          prevS = levelS;
+          const rows: EnvelopeRow[] = sub.map((e) => ({
+            left: e.zone.x,
+            right: e.zone.x + e.zone.w,
+            top: e.zone.y,
+            bot: e.zone.y + e.zone.h,
+            h: e.zone.h,
+            cy: e.zone.y + e.zone.h * 0.5,
+            strength: 1,
+          }));
+          envelopes.push(buildSingleLevelEnvelope(rows, levelS, clearStrength, "line"));
+        }
+      }
+    }
+  }
+
+  for (const c of caretZones) {
+    const cx = c.x + c.w * 0.5;
+    const cy = c.y + c.h * 0.5;
+    let covered = false;
+    for (const env of envelopes) {
+      if (env.kind !== "line" || env.strength < c.strength - 0.01) continue;
+      if (cy >= env.yTop - 1 && cy <= env.yBot + 1) {
+        const span = sampleTextEnvelopeAtY(env, cy);
+        if (cx >= span.left - 2 && cx <= span.right + 2) {
+          covered = true;
+          break;
+        }
+      }
+    }
+    if (!covered) {
+      envelopes.push(
+        buildSingleLevelEnvelope(
+          [
+            {
+              left: c.x,
+              right: c.x + c.w,
+              top: c.y,
+              bot: c.y + c.h,
+              h: c.h,
+              cy,
+              strength: 1,
+            },
+          ],
+          c.strength,
+          c.strength,
+          "caret",
+        ),
+      );
+    }
+  }
+
+  return envelopes;
+}
+
+function transformTextEnvelopesToCorner(
+  envelopes: readonly TextRetreatEnvelope[] | undefined,
+  tx: number,
+  ty: number,
+  sx: number,
+  sy: number,
+  maxRadius: number,
+  margin = 48,
+): TextRetreatEnvelope[] {
+  if (!envelopes || envelopes.length === 0) return [];
+  const invSx = sx >= 0 ? 1 : -1;
+  const invSy = sy >= 0 ? 1 : -1;
+  const bound = maxRadius + margin;
+  const out: TextRetreatEnvelope[] = [];
+  for (const env of envelopes) {
+    if (env.strength <= 0.004) continue;
+    const x0 = (env.minX - tx) * invSx;
+    const x1 = (env.maxX - tx) * invSx;
+    const minX = Math.min(x0, x1);
+    const maxX = Math.max(x0, x1);
+    const y0 = (env.yTop - ty) * invSy;
+    const y1 = (env.yBot - ty) * invSy;
+    const yTop = Math.min(y0, y1);
+    const yBot = Math.max(y0, y1);
+    if (maxX < -margin || minX > bound || yBot < -margin || yTop > bound) continue;
+    const transformed = env.samples.map((s) => {
+      const sl = (s.left - tx) * invSx;
+      const sr = (s.right - tx) * invSx;
+      return {
+        y: (s.y - ty) * invSy,
+        left: Math.min(sl, sr),
+        right: Math.max(sl, sr),
+      };
+    });
+    if (invSy < 0) transformed.reverse();
+    out.push({
+      yTop,
+      yBot,
+      minX,
+      maxX,
+      strength: env.strength,
+      clearStrength: env.clearStrength,
+      kind: env.kind,
+      samples: transformed,
+    });
+  }
+  return out;
+}
+
+export function textRetreatVisibilityForEnvelopes(
+  px: number,
+  py: number,
+  envelopes: readonly TextRetreatEnvelope[] | undefined,
+  rx = DEFAULT_TEXT_RETREAT_RX,
+  ry = DEFAULT_TEXT_RETREAT_RY,
+): number {
+  if (!envelopes || envelopes.length === 0) return 1;
+  let minVis = 1;
+  for (const env of envelopes) {
+    if (env.strength <= 0.004) continue;
+    if (px < env.minX - rx || px > env.maxX + rx || py < env.yTop - ry || py > env.yBot + ry) {
+      continue;
+    }
+    let minEff = Infinity;
+    if (py >= env.yTop && py <= env.yBot) {
+      const span = sampleTextEnvelopeAtY(env, py);
+      if (px >= span.left && px <= span.right) {
+        minEff = 0;
+      } else {
+        const dx = Math.max(span.left - px, 0, px - span.right);
+        minEff = Math.abs(dx) / rx;
+      }
+    } else {
+      const cy =
+        clamp01((py - env.yTop) / Math.max(1e-6, env.yBot - env.yTop)) * (env.yBot - env.yTop) +
+        env.yTop;
+      const span = sampleTextEnvelopeAtY(env, cy);
+      const dx = Math.max(span.left - px, 0, px - span.right);
+      const dy = Math.max(env.yTop - py, 0, py - env.yBot);
+      minEff = Math.hypot(dx / rx, dy / ry);
+    }
+    if (minEff > 0) {
+      for (const s of env.samples) {
+        const dyAbs = Math.abs(s.y - py);
+        if (dyAbs > ry) continue;
+        const dx = Math.max(s.left - px, 0, px - s.right);
+        const eff = Math.hypot(dx / rx, dyAbs / ry);
+        if (eff < minEff) minEff = eff;
+      }
+    }
+    const clearFactor = smoothstep(0.14, 1.0, minEff);
+    const zoneVis = 1 - env.strength * (1 - clearFactor);
+    if (zoneVis < minVis) minVis = zoneVis;
+    if (minVis <= 0) return 0;
+  }
+  return minVis;
+}
+
+/**
+ * Smooth anisotropic visibility multiplier around active eased text/caret envelopes.
  * Tight vertical falloff (ry = 11) keeps cracks near Attach unchanged when typing on
- * line 1, while wider horizontal falloff (rx = 36) lets tendrils near line end retreat
+ * line 1, while wider horizontal falloff (rx = 36) lets tendrils near line ends retreat
  * and fade gradually over several characters.
  */
 export function textRetreatVisibility(
@@ -442,57 +992,7 @@ export function textRetreatVisibility(
   ry = DEFAULT_TEXT_RETREAT_RY,
 ): number {
   if (!zones || zones.length === 0) return 1;
-  let minVis = 1;
-  for (const z of zones) {
-    if (z.strength <= 0.004) continue;
-    const dx = Math.max(z.x - px, 0, px - (z.x + z.w));
-    const dy = Math.max(z.y - py, 0, py - (z.y + z.h));
-    const eff = Math.hypot(dx / rx, dy / ry);
-    const clearFactor = smoothstep(0.14, 1.0, eff);
-    const zoneVis = 1 - z.strength * (1 - clearFactor);
-    if (zoneVis < minVis) minVis = zoneVis;
-    if (minVis <= 0) return 0;
-  }
-  return minVis;
-}
-
-function transformEasedZonesToCorner(
-  zones: readonly EasedTextZone[] | undefined,
-  tx: number,
-  ty: number,
-  sx: number,
-  sy: number,
-  maxRadius: number,
-  margin = 48,
-): EasedTextZone[] {
-  if (!zones || zones.length === 0) return [];
-  const invSx = sx >= 0 ? 1 : -1;
-  const invSy = sy >= 0 ? 1 : -1;
-  const bound = maxRadius + margin;
-  const out: EasedTextZone[] = [];
-  for (const z of zones) {
-    if (z.strength <= 0.004) continue;
-    const x0 = (z.x - tx) * invSx;
-    const x1 = (z.x + z.w - tx) * invSx;
-    const y0 = (z.y - ty) * invSy;
-    const y1 = (z.y + z.h - ty) * invSy;
-    const minX = Math.min(x0, x1);
-    const maxX = Math.max(x0, x1);
-    const minY = Math.min(y0, y1);
-    const maxY = Math.max(y0, y1);
-    if (maxX < -margin || minX > bound || maxY < -margin || minY > bound) continue;
-    const w = maxX - minX;
-    const h = maxY - minY;
-    out.push({
-      x: minX,
-      y: minY,
-      w,
-      h,
-      r: Math.max(0, Math.min(z.r, w * 0.5, h * 0.5)),
-      strength: z.strength,
-    });
-  }
-  return out;
+  return textRetreatVisibilityForEnvelopes(px, py, buildTextRetreatEnvelopes(zones), rx, ry);
 }
 
 interface EasedZoneEntry {
@@ -508,6 +1008,7 @@ interface EasedZoneEntry {
   th: number;
   tr: number;
   ts: number;
+  kind: "line" | "caret";
 }
 
 /**
@@ -521,7 +1022,12 @@ export function createTextRetreatField(): TextRetreatField {
   const kRetreat = 10;
   const kReturn = 2.6;
 
-  function applyTarget(key: string, rect: SafeZoneRect, snap = false): void {
+  function applyTarget(
+    key: string,
+    rect: SafeZoneRect,
+    kind: "line" | "caret",
+    snap = false,
+  ): void {
     const existing = entries.get(key);
     if (existing) {
       existing.tx = rect.x;
@@ -530,6 +1036,7 @@ export function createTextRetreatField(): TextRetreatField {
       existing.th = rect.h;
       existing.tr = rect.r;
       existing.ts = 1;
+      existing.kind = kind;
       if (snap) {
         existing.x = rect.x;
         existing.y = rect.y;
@@ -552,6 +1059,7 @@ export function createTextRetreatField(): TextRetreatField {
         th: rect.h,
         tr: rect.r,
         ts: 1,
+        kind,
       });
     }
   }
@@ -575,11 +1083,11 @@ export function createTextRetreatField(): TextRetreatField {
         if (!line) continue;
         const key = `line-${i}`;
         seen.add(key);
-        applyTarget(key, line, snap);
+        applyTarget(key, line, "line", snap);
       }
       if (caretZone) {
         seen.add("caret");
-        applyTarget("caret", caretZone, snap);
+        applyTarget("caret", caretZone, "caret", snap);
       }
       for (const [key, entry] of entries) {
         if (!seen.has(key)) {
@@ -636,7 +1144,15 @@ export function createTextRetreatField(): TextRetreatField {
       const out: EasedTextZone[] = [];
       for (const e of entries.values()) {
         if (e.strength <= 0.004 || e.w <= 0.5 || e.h <= 0.5) continue;
-        out.push({ x: e.x, y: e.y, w: e.w, h: e.h, r: e.r, strength: e.strength });
+        out.push({
+          x: e.x,
+          y: e.y,
+          w: e.w,
+          h: e.h,
+          r: e.r,
+          strength: e.strength,
+          kind: e.kind,
+        });
       }
       return out;
     },
@@ -658,38 +1174,116 @@ export function createTextRetreatField(): TextRetreatField {
   };
 }
 
-function softClearEasedTextZones(
+function traceMinkowskiEnvelopePath(
   ctx: CanvasRenderingContext2D,
-  zones: readonly EasedTextZone[],
-  featherPx = 7,
+  env: TextRetreatEnvelope,
+  d: number,
 ): void {
-  const active = zones.filter((z) => z.strength > 0.01 && z.w > 0.5 && z.h > 0.5);
+  const samples = env.samples;
+  if (samples.length === 0) return;
+
+  if (d <= 0.01) {
+    const s0 = samples[0]!;
+    ctx.moveTo(s0.right, s0.y);
+    for (let i = 1; i < samples.length; i++) {
+      const s = samples[i]!;
+      ctx.lineTo(s.right, s.y);
+    }
+    for (let i = samples.length - 1; i >= 0; i--) {
+      const s = samples[i]!;
+      ctx.lineTo(s.left, s.y);
+    }
+    ctx.closePath();
+    return;
+  }
+
+  const yStart = env.yTop - d;
+  const yEnd = env.yBot + d;
+  const rawYs: number[] = [yStart, env.yTop, env.yBot, yEnd];
+  const capMargin = d + 6;
+  let y = yStart;
+  while (y < yEnd) {
+    rawYs.push(y);
+    y += y - env.yTop < capMargin || env.yBot - y < capMargin ? 1 : 2;
+  }
+  rawYs.sort((a, b) => a - b);
+
+  const ys: number[] = [];
+  for (const cy of rawYs) {
+    if (cy < yStart - 0.01 || cy > yEnd + 0.01) continue;
+    const prev = ys[ys.length - 1];
+    if (prev === undefined || cy - prev > 0.25) {
+      ys.push(cy);
+    }
+  }
+  if ((ys[ys.length - 1] ?? yStart) < yEnd - 0.01) ys.push(yEnd);
+
+  const d2 = d * d;
+  const lefts: number[] = [];
+  const rights: number[] = [];
+  for (const cy of ys) {
+    const clampedY = cy <= env.yTop ? env.yTop : cy >= env.yBot ? env.yBot : cy;
+    const baseSpan = sampleTextEnvelopeAtY(env, clampedY);
+    const dyBase = cy - clampedY;
+    const baseRad = dyBase * dyBase < d2 ? Math.sqrt(d2 - dyBase * dyBase) : 0;
+    let minL = baseSpan.left - baseRad;
+    let maxR = baseSpan.right + baseRad;
+    for (const s of samples) {
+      const dy = cy - s.y;
+      const dy2 = dy * dy;
+      if (dy2 > d2) continue;
+      const reach = Math.sqrt(d2 - dy2);
+      const cl = s.left - reach;
+      const cr = s.right + reach;
+      if (cl < minL) minL = cl;
+      if (cr > maxR) maxR = cr;
+    }
+    lefts.push(minL);
+    rights.push(maxR);
+  }
+
+  ctx.moveTo(rights[0] ?? env.maxX, ys[0] ?? yStart);
+  for (let i = 1; i < ys.length; i++) {
+    ctx.lineTo(rights[i] ?? env.maxX, ys[i] ?? yEnd);
+  }
+  for (let i = ys.length - 1; i >= 0; i--) {
+    ctx.lineTo(lefts[i] ?? env.minX, ys[i] ?? yStart);
+  }
+  ctx.closePath();
+}
+
+function softClearEasedTextEnvelopes(
+  ctx: CanvasRenderingContext2D,
+  envelopes: readonly TextRetreatEnvelope[],
+  featherPx = 10,
+): void {
+  const active = envelopes.filter((env) => env.clearStrength > 0.01 && env.samples.length > 0);
   if (active.length === 0) return;
-  const steps = 6;
+  const steps = 8;
   ctx.save();
   ctx.globalCompositeOperation = "destination-out";
   ctx.fillStyle = "#000000";
 
-  for (const z of active) {
+  for (const env of active) {
     let prevT = 1;
     for (let k = steps - 1; k >= 1; k--) {
       const d = (featherPx * k) / steps;
-      const targetT = 1 - z.strength * (1 - smoothstep(0, featherPx, d));
+      const targetT = 1 - env.clearStrength * (1 - smoothstep(0, featherPx, d));
       const conditionalAlpha = prevT > 1e-4 ? Math.max(0, Math.min(1, 1 - targetT / prevT)) : 0;
       prevT = targetT;
       if (conditionalAlpha <= 0.002) continue;
       ctx.globalAlpha = conditionalAlpha;
       ctx.beginPath();
-      drawRoundedRectPath(ctx, z.x - d, z.y - d, z.w + d * 2, z.h + d * 2, z.r + d);
+      traceMinkowskiEnvelopePath(ctx, env, d);
       ctx.fill();
     }
-    const innerTargetT = 1 - z.strength;
+    const innerTargetT = 1 - env.clearStrength;
     const innerAlpha =
-      prevT > 1e-4 ? Math.max(0, Math.min(1, 1 - innerTargetT / prevT)) : z.strength;
+      prevT > 1e-4 ? Math.max(0, Math.min(1, 1 - innerTargetT / prevT)) : env.clearStrength;
     if (innerAlpha > 0.002) {
       ctx.globalAlpha = innerAlpha;
       ctx.beginPath();
-      drawRoundedRectPath(ctx, z.x, z.y, z.w, z.h, z.r);
+      traceMinkowskiEnvelopePath(ctx, env, 0);
       ctx.fill();
     }
   }
@@ -1031,10 +1625,16 @@ export function drawFrostFern(
   progress: number,
   safeZones?: readonly SafeZoneRect[] | undefined,
   textRetreatZones?: readonly EasedTextZone[] | undefined,
+  precomputedEnvelopes?: readonly TextRetreatEnvelope[] | undefined,
 ): void {
   if (progress <= 0 || len < 2.5) return;
   const hasZones = safeZones !== undefined && safeZones.length > 0;
-  const hasTextRetreat = textRetreatZones !== undefined && textRetreatZones.length > 0;
+  const textEnvelopes =
+    precomputedEnvelopes ??
+    (textRetreatZones && textRetreatZones.length > 0
+      ? buildTextRetreatEnvelopes(textRetreatZones)
+      : undefined);
+  const hasTextRetreat = textEnvelopes !== undefined && textEnvelopes.length > 0;
   const startFall = hasZones ? safeZoneFalloffFactor(x0, y0, safeZones, 20) : 1;
   if (startFall < 0.05) return;
 
@@ -1068,7 +1668,7 @@ export function drawFrostFern(
       : 1;
     if (segFall < 0.05) break;
     const textVis = hasTextRetreat
-      ? textRetreatVisibility((cx + nx) * 0.5, (cy + ny) * 0.5, textRetreatZones, 34, 11)
+      ? textRetreatVisibilityForEnvelopes((cx + nx) * 0.5, (cy + ny) * 0.5, textEnvelopes, 34, 11)
       : 1;
     if (tPrev < progress && textVis > 0.02) {
       const u = clamp01((progress - tPrev) * segs);
@@ -1102,7 +1702,8 @@ export function drawFrostFern(
           alpha * 0.8,
           bProg,
           safeZones,
-          textRetreatZones,
+          undefined,
+          textEnvelopes,
         );
         drawFrostFern(
           ctx,
@@ -1115,7 +1716,8 @@ export function drawFrostFern(
           alpha * 0.8,
           bProg,
           safeZones,
-          textRetreatZones,
+          undefined,
+          textEnvelopes,
         );
       }
     }
@@ -1159,11 +1761,17 @@ export function drawIceCracks(
   grow: number,
   palette: FrostPalette,
   textRetreatZones?: readonly EasedTextZone[] | undefined,
+  precomputedEnvelopes?: readonly TextRetreatEnvelope[] | undefined,
 ): void {
   if (!cracks.segments.length || grow < 0.08) return;
   const progress = clamp01((grow - 0.08) / 0.86);
   if (progress <= 0) return;
-  const hasTextRetreat = textRetreatZones !== undefined && textRetreatZones.length > 0;
+  const textEnvelopes =
+    precomputedEnvelopes ??
+    (textRetreatZones && textRetreatZones.length > 0
+      ? buildTextRetreatEnvelopes(textRetreatZones)
+      : undefined);
+  const hasTextRetreat = textEnvelopes !== undefined && textEnvelopes.length > 0;
 
   ctx.save();
   ctx.lineCap = "round";
@@ -1189,8 +1797,8 @@ export function drawIceCracks(
         vis: 1,
       };
     }
-    const vis0 = textRetreatVisibility(s.x0, s.y0, textRetreatZones);
-    const vis1 = textRetreatVisibility(s.x1, s.y1, textRetreatZones);
+    const vis0 = textRetreatVisibilityForEnvelopes(s.x0, s.y0, textEnvelopes);
+    const vis1 = textRetreatVisibilityForEnvelopes(s.x1, s.y1, textEnvelopes);
     if (Math.max(vis0, vis1) <= 0.01) return null;
     const minVis = Math.min(vis0, vis1);
     const avgVis = 0.5 * (vis0 + vis1);
@@ -1272,7 +1880,7 @@ export function drawIceCracks(
 
   // Crystalline 4-point star glints at select primary junctions
   for (const g of cracks.glints) {
-    const gVis = hasTextRetreat ? textRetreatVisibility(g.x, g.y, textRetreatZones) : 1;
+    const gVis = hasTextRetreat ? textRetreatVisibilityForEnvelopes(g.x, g.y, textEnvelopes) : 1;
     if (gVis <= 0.02) continue;
     drawStarGlint(
       ctx,
@@ -1300,6 +1908,7 @@ export function drawCornerFrost(
   palette: FrostPalette,
   safeZones?: readonly SafeZoneRect[] | undefined,
   textRetreatZones?: readonly EasedTextZone[] | undefined,
+  precomputedEnvelopes?: readonly TextRetreatEnvelope[] | undefined,
 ): void {
   const r = 175 * scale * (0.28 + 0.72 * grow);
   if (r <= 1) return;
@@ -1308,12 +1917,17 @@ export function drawCornerFrost(
     safeZones && safeZones.length > 0
       ? transformSafeZonesToCorner(safeZones, tx, ty, sx, sy, r, 42)
       : undefined;
-  const localTextZones =
-    textRetreatZones && textRetreatZones.length > 0
-      ? transformEasedZonesToCorner(textRetreatZones, tx, ty, sx, sy, r, 48)
+  const baseTextEnvelopes =
+    precomputedEnvelopes ??
+    (textRetreatZones && textRetreatZones.length > 0
+      ? buildTextRetreatEnvelopes(textRetreatZones)
+      : undefined);
+  const localTextEnvelopes =
+    baseTextEnvelopes && baseTextEnvelopes.length > 0
+      ? transformTextEnvelopesToCorner(baseTextEnvelopes, tx, ty, sx, sy, r, 48)
       : undefined;
   const hasZones = localZones !== undefined && localZones.length > 0;
-  const hasTextZones = localTextZones !== undefined && localTextZones.length > 0;
+  const hasTextZones = localTextEnvelopes !== undefined && localTextEnvelopes.length > 0;
   const geom = buildCornerGeometry(seed, scale, rad, localZones);
   ctx.save();
   ctx.translate(tx, ty);
@@ -1374,7 +1988,7 @@ export function drawCornerFrost(
         if (keepHash > fall * fall + 0.12) continue;
       }
       if (hasTextZones) {
-        const textVis = textRetreatVisibility(s.x, s.y, localTextZones, 34, 11);
+        const textVis = textRetreatVisibilityForEnvelopes(s.x, s.y, localTextEnvelopes, 34, 11);
         fall *= textVis;
         if (fall <= 0.04) continue;
       }
@@ -1409,12 +2023,13 @@ export function drawCornerFrost(
       f.baseAlpha * palette.fernAlphaScale,
       clamp01(grow * 1.7 - (1 - f.near) * 0.7),
       localZones,
-      localTextZones,
+      undefined,
+      localTextEnvelopes,
     );
   }
 
   // Layered glass-fracture ice cracks (stable topology, smoothly faded/retreated near typed text)
-  drawIceCracks(ctx, geom.cracks, grow, palette, localTextZones);
+  drawIceCracks(ctx, geom.cracks, grow, palette, undefined, localTextEnvelopes);
 
   ctx.globalAlpha = 1;
   const rim = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.94);
@@ -1440,10 +2055,16 @@ export function drawTopInnerRime(
   pileHeights: Float32Array | null | undefined,
   safeZones?: readonly SafeZoneRect[] | undefined,
   textRetreatZones?: readonly EasedTextZone[] | undefined,
+  precomputedEnvelopes?: readonly TextRetreatEnvelope[] | undefined,
 ): void {
   if (width <= 40 || grow < 0.08) return;
   const hasZones = safeZones !== undefined && safeZones.length > 0;
-  const hasTextZones = textRetreatZones !== undefined && textRetreatZones.length > 0;
+  const textEnvelopes =
+    precomputedEnvelopes ??
+    (textRetreatZones && textRetreatZones.length > 0
+      ? buildTextRetreatEnvelopes(textRetreatZones)
+      : undefined);
+  const hasTextZones = textEnvelopes !== undefined && textEnvelopes.length > 0;
   const rimeH = 11 + 7 * grow;
   ctx.save();
   const grad = ctx.createLinearGradient(0, 0, 0, rimeH);
@@ -1504,7 +2125,7 @@ export function drawTopInnerRime(
       if (len < 2) continue;
     }
     const textVis = hasTextZones
-      ? textRetreatVisibility(tx, len * 0.5, textRetreatZones, 34, 11)
+      ? textRetreatVisibilityForEnvelopes(tx, len * 0.5, textEnvelopes, 34, 11)
       : 1;
     if (textVis <= 0.02) continue;
     const icGrad = ctx.createLinearGradient(tx, 0, tx, len);
@@ -1556,7 +2177,7 @@ export function drawTopInnerRime(
       safeZones,
       branchSeed,
     );
-    drawIceCracks(ctx, branch, grow * (0.62 + pileBoost * 0.35), palette, textRetreatZones);
+    drawIceCracks(ctx, branch, grow * (0.62 + pileBoost * 0.35), palette, undefined, textEnvelopes);
   }
   ctx.restore();
 }
@@ -1580,6 +2201,11 @@ export function drawCardFrost({
   const scale = Math.min(1, (width * 0.92) / MAX_FROST_RADIUS);
   if (scale <= 0) return;
 
+  const textEnvelopes =
+    textRetreatZones && textRetreatZones.length > 0
+      ? buildTextRetreatEnvelopes(textRetreatZones)
+      : undefined;
+
   // 4-corner asymmetric framing: hero frost top-right, balanced cracks across all four corners.
   drawCornerFrost(
     ctx,
@@ -1593,7 +2219,8 @@ export function drawCardFrost({
     topRightRadius,
     palette,
     safeZones,
-    textRetreatZones,
+    undefined,
+    textEnvelopes,
   );
   drawCornerFrost(
     ctx,
@@ -1607,7 +2234,8 @@ export function drawCardFrost({
     bottomLeftRadius,
     palette,
     safeZones,
-    textRetreatZones,
+    undefined,
+    textEnvelopes,
   );
   drawCornerFrost(
     ctx,
@@ -1621,7 +2249,8 @@ export function drawCardFrost({
     topLeftRadius,
     palette,
     safeZones,
-    textRetreatZones,
+    undefined,
+    textEnvelopes,
   );
   drawCornerFrost(
     ctx,
@@ -1635,7 +2264,8 @@ export function drawCardFrost({
     bottomRightRadius,
     palette,
     safeZones,
-    textRetreatZones,
+    undefined,
+    textEnvelopes,
   );
   drawTopInnerRime(
     ctx,
@@ -1645,7 +2275,8 @@ export function drawCardFrost({
     palette,
     pileHeights,
     safeZones,
-    textRetreatZones,
+    undefined,
+    textEnvelopes,
   );
 
   // Finishing continuous C1/C2 smoothstep safety fallback guarantees zero alpha strictly inside
@@ -1653,10 +2284,10 @@ export function drawCardFrost({
   if (safeZones && safeZones.length > 0) {
     punchOutSafeZones(ctx, safeZones, 10);
   }
-  // Subtle local C1 feather strictly over eased typed text/caret rects so letters stay crisp
-  // without perturbing unrelated corners or leaving hard rectangular cutouts.
-  if (textRetreatZones && textRetreatZones.length > 0) {
-    softClearEasedTextZones(ctx, textRetreatZones, 7);
+  // Smooth Minkowski-dilated C1 feather over grouped multi-line text/caret envelopes so
+  // consecutive lines share a continuous outer scoop with zero inter-line frost wedges.
+  if (textEnvelopes && textEnvelopes.length > 0) {
+    softClearEasedTextEnvelopes(ctx, textEnvelopes, 10);
   }
 }
 

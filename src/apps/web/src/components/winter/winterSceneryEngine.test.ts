@@ -32,6 +32,7 @@ import {
   SNOWMAN_KNOCK_SPEED,
   buildCornerCracks,
   buildCornerGeometry,
+  buildTextRetreatEnvelopes,
   classifySnowGestureSpeed,
   createSnowEngine,
   createTextRetreatField,
@@ -39,7 +40,9 @@ import {
   drawSnowman,
   frostGrowForLen,
   mulberry32,
+  sampleTextEnvelopeAtY,
   textRetreatVisibility,
+  textRetreatVisibilityForEnvelopes,
 } from "./winterSceneryEngine";
 import {
   WINTER_SCENERY_STORAGE_KEY,
@@ -669,6 +672,239 @@ describe("winterSceneryEngine", () => {
       });
     }
   });
+
+  it("groups contiguous multi-line blocks into smooth outer side envelopes (left & right) without gap intrusion or cutting into lines", () => {
+    // 1. Lone line: keeps local clearance, distant top-right and Attach strictly 1.0
+    const loneLine = [{ x: 14, y: 16, w: 92, h: 22, r: 8, strength: 1, kind: "line" as const }];
+    const loneEnvs = buildTextRetreatEnvelopes(loneLine);
+    expect(loneEnvs.length).toBe(1);
+    expect(textRetreatVisibilityForEnvelopes(60, 27, loneEnvs)).toBe(0);
+    expect(textRetreatVisibilityForEnvelopes(680, 22, loneEnvs)).toBe(1);
+    expect(textRetreatVisibilityForEnvelopes(28, 72, loneEnvs)).toBe(1);
+
+    // 2. Two contiguous wrapped lines: bridges left inter-line gap (y=39..42), preserves far-right under line 1
+    const twoWrap = [
+      { x: 14, y: 16, w: 666, h: 22, r: 8, strength: 1, kind: "line" as const },
+      { x: 14, y: 42, w: 120, h: 22, r: 8, strength: 1, kind: "line" as const },
+    ];
+    const twoEnvs = buildTextRetreatEnvelopes(twoWrap);
+    expect(twoEnvs.length).toBe(1);
+    // Mid-gap on the left side stays fully cleared (no wedge between line 0 and line 1)
+    expect(textRetreatVisibilityForEnvelopes(24, 40, twoEnvs)).toBe(0);
+    expect(textRetreatVisibilityForEnvelopes(680, 56, twoEnvs)).toBe(1);
+
+    // Growing line 2 monotonically merges right profile with no sudden jump
+    let prevMidRight = -Infinity;
+    for (const w2 of [120, 320, 540, 610, 640, 666]) {
+      const envs = buildTextRetreatEnvelopes([
+        { x: 14, y: 16, w: 666, h: 22, r: 8, strength: 1, kind: "line" as const },
+        { x: 14, y: 42, w: w2, h: 22, r: 8, strength: 1, kind: "line" as const },
+      ]);
+      const midSpan = sampleTextEnvelopeAtY(envs[0]!, 40);
+      expect(midSpan.right).toBeGreaterThanOrEqual(prevMidRight - 1e-4);
+      prevMidRight = midSpan.right;
+    }
+
+    // 3. Four contiguous lines with moderately ragged right ends: single envelope, strictly outer-safe, gaps bridged
+    const fourRights = [628, 598, 634, 610];
+    const fourLines = fourRights.map((right, i) => ({
+      x: 14,
+      y: 16 + i * 26,
+      w: right - 14,
+      h: 22,
+      r: 8,
+      strength: 1,
+      kind: "line" as const,
+    }));
+    const fourEnvs = buildTextRetreatEnvelopes(fourLines);
+    expect(fourEnvs.length).toBe(1);
+    const env4 = fourEnvs[0]!;
+    for (let i = 0; i < fourLines.length; i++) {
+      const line = fourLines[i]!;
+      const span = sampleTextEnvelopeAtY(env4, line.y + line.h * 0.5);
+      expect(span.left).toBeLessThanOrEqual(line.x + 1e-4);
+      expect(span.right).toBeGreaterThanOrEqual(line.x + line.w - 1e-4);
+      if (i < fourLines.length - 1) {
+        const gapY = line.y + line.h + 2;
+        const gapSpan = sampleTextEnvelopeAtY(env4, gapY);
+        expect(gapSpan.left).toBeLessThanOrEqual(14.5);
+        expect(gapSpan.right).toBeGreaterThanOrEqual(598);
+        expect(textRetreatVisibilityForEnvelopes(20, gapY, fourEnvs)).toBe(0);
+        expect(textRetreatVisibilityForEnvelopes(590, gapY, fourEnvs)).toBe(0);
+      }
+    }
+    // Interior valley at row 1 (right=598 between 628 and 634) is smoothly bridged outward
+    const row1Span = sampleTextEnvelopeAtY(env4, 16 + 26 + 11);
+    expect(row1Span.right).toBeGreaterThan(620);
+
+    // 4. Moderate indentation [14, 38, 38, 14]: smoothly bridged on left & never cuts into any line
+    const modIndent = [14, 38, 38, 14].map((left, i) => ({
+      x: left,
+      y: 16 + i * 26,
+      w: 500 - left,
+      h: 22,
+      r: 8,
+      strength: 1,
+      kind: "line" as const,
+    }));
+    const modEnv = buildTextRetreatEnvelopes(modIndent)[0]!;
+    expect(sampleTextEnvelopeAtY(modEnv, 16 + 26 + 11).left).toBeLessThan(24);
+    for (const line of modIndent) {
+      expect(sampleTextEnvelopeAtY(modEnv, line.y + 11).left).toBeLessThanOrEqual(line.x + 1e-4);
+    }
+
+    // 5. Deep indentation [14, 140, 140, 140]: decoupled, no rectangular blank patch beside rows 1-3
+    const deepIndent = [14, 140, 140, 140].map((left, i) => ({
+      x: left,
+      y: 16 + i * 26,
+      w: 520 - left,
+      h: 22,
+      r: 8,
+      strength: 1,
+      kind: "line" as const,
+    }));
+    const deepEnv = buildTextRetreatEnvelopes(deepIndent)[0]!;
+    expect(sampleTextEnvelopeAtY(deepEnv, 16 + 26 * 2 + 11).left).toBeGreaterThan(130);
+    expect(textRetreatVisibilityForEnvelopes(40, 16 + 26 * 2 + 11, [deepEnv])).toBe(1);
+
+    // 6. Ragged ends with short trailing line [628, 608, 634, 240]: preserves bottom-right frost
+    const raggedTail = [628, 608, 634, 240].map((right, i) => ({
+      x: 14,
+      y: 16 + i * 26,
+      w: right - 14,
+      h: 22,
+      r: 8,
+      strength: 1,
+      kind: "line" as const,
+    }));
+    const tailEnvs = buildTextRetreatEnvelopes(raggedTail);
+    expect(textRetreatVisibilityForEnvelopes(600, 16 + 3 * 26 + 11, tailEnvs)).toBe(1);
+
+    // 7. Fading row (wrap/backspace) decomposes cleanly into continuous super-level envelopes
+    const fading = [
+      { x: 14, y: 16, w: 610, h: 22, r: 8, strength: 1, kind: "line" as const },
+      { x: 14, y: 42, w: 604, h: 22, r: 8, strength: 1, kind: "line" as const },
+      { x: 14, y: 68, w: 612, h: 22, r: 8, strength: 1, kind: "line" as const },
+      { x: 14, y: 94, w: 590, h: 22, r: 8, strength: 0.4, kind: "line" as const },
+    ];
+    const fadingEnvs = buildTextRetreatEnvelopes(fading);
+    expect(fadingEnvs.length).toBe(2);
+    expect(fadingEnvs[0]?.strength).toBeCloseTo(0.4, 2);
+    expect(fadingEnvs[0]?.clearStrength).toBeCloseTo(0.4, 2);
+    expect(fadingEnvs[1]?.strength).toBeCloseTo(1, 2);
+    expect(fadingEnvs[1]?.clearStrength).toBeCloseTo(1, 2);
+    // Global crack topology remains completely invariant
+    expect(buildCornerCracks(7, 1.0, 16, [])).toEqual(buildCornerCracks(7, 1.0, 16, []));
+
+    // 8. Blank-line separated paragraphs stay as two separate envelopes
+    const twoParas = [
+      { x: 14, y: 16, w: 520, h: 22, r: 8, strength: 1, kind: "line" as const },
+      { x: 14, y: 68, w: 520, h: 22, r: 8, strength: 1, kind: "line" as const },
+    ];
+    const paraEnvs = buildTextRetreatEnvelopes(twoParas);
+    expect(paraEnvs.length).toBe(2);
+    expect(textRetreatVisibilityForEnvelopes(300, 53, paraEnvs)).toBe(1);
+  });
+
+  it("measures leading-space indentation in textarea lines accurately in measureComposerFrostLayout", () => {
+    const prevDoc = globalThis.document;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    const prevTextarea = globalThis.HTMLTextAreaElement;
+    const prevInput = globalThis.HTMLInputElement;
+    try {
+      class StubTextarea {
+        value = "alpha\n    beta\n        gamma\nalpha2";
+        selectionStart = 0;
+        selectionEnd = 0;
+        hidden = false;
+        classList = { contains: () => false };
+        getAttribute() {
+          return null;
+        }
+        hasAttribute() {
+          return false;
+        }
+        parentElement: HTMLElement | null = null;
+        getBoundingClientRect() {
+          return { left: 16, top: 16, right: 640, bottom: 136, width: 624, height: 120 };
+        }
+      }
+      const StubInput = function StubInput() {};
+      Object.defineProperty(globalThis, "HTMLTextAreaElement", {
+        value: StubTextarea,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "HTMLInputElement", {
+        value: StubInput,
+        configurable: true,
+      });
+      const fakeEditor = new StubTextarea();
+      const fakeCard = {
+        hidden: false,
+        classList: { contains: () => false },
+        getAttribute: () => null,
+        hasAttribute: () => false,
+        parentElement: null,
+        querySelector: (sel: string) =>
+          sel === '[data-testid="composer-editor"]' ? (fakeEditor as unknown as HTMLElement) : null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          right: 660,
+          bottom: 160,
+          width: 660,
+          height: 160,
+        }),
+      };
+      fakeEditor.parentElement = fakeCard as unknown as HTMLElement;
+
+      Object.defineProperty(globalThis, "getComputedStyle", {
+        value: () => ({
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          position: "relative",
+          overflow: "visible",
+          clip: "auto",
+          clipPath: "none",
+          content: "none",
+          font: "14px sans-serif",
+          lineHeight: "20px",
+          fontSize: "14px",
+          paddingLeft: "0px",
+          paddingRight: "0px",
+          paddingTop: "0px",
+        }),
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "document", {
+        value: { activeElement: null, createElement: () => ({ getContext: () => null }) },
+        configurable: true,
+      });
+
+      const layout = measureComposerFrostLayout(fakeCard as unknown as HTMLElement);
+      expect(layout.typedTextZones.length).toBe(4);
+      const [z0, z1, z2, z3] = layout.typedTextZones;
+      expect(z1!.x).toBeGreaterThan(z0!.x + 20);
+      expect(z2!.x).toBeGreaterThan(z1!.x + 20);
+      expect(z3!.x).toBeCloseTo(z0!.x, 3);
+    } finally {
+      Object.defineProperty(globalThis, "document", { value: prevDoc, configurable: true });
+      Object.defineProperty(globalThis, "getComputedStyle", {
+        value: prevGetComputedStyle,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "HTMLTextAreaElement", {
+        value: prevTextarea,
+        configurable: true,
+      });
+      Object.defineProperty(globalThis, "HTMLInputElement", {
+        value: prevInput,
+        configurable: true,
+      });
+    }
+  });
 });
 
 describe("safeZoneGeometry", () => {
@@ -956,4 +1192,3 @@ describe("winterSceneryStore", () => {
     stop();
   });
 });
-
