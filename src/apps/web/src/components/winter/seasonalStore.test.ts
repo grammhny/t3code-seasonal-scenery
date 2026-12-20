@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  isAreaClearOfSafeZones,
-  minSafeZoneDistance,
-  type SafeZoneRect,
-} from "./safeZoneGeometry";
+import { isAreaClearOfSafeZones, minSafeZoneDistance, type SafeZoneRect } from "./safeZoneGeometry";
+import { REGULAR_SCENES, isSceneForSeason } from "./sceneCatalog";
 import {
   createSeasonalSkyEngine,
   drawSeasonalCardFrame,
@@ -14,18 +11,24 @@ import {
   type SeasonalFramePlacement,
 } from "./seasonalEngines";
 import {
+  HOLIDAY_SPECIALS_STORAGE_KEY,
+  LEGACY_WINTER_ROTATION_INDEX_KEY,
+  LEGACY_WINTER_SESSION_VARIATION_KEY,
+  LEGACY_WINTER_VARIATION_OVERRIDE_KEY,
+  MOTION_STORAGE_KEY,
   SEASON_OVERRIDE_STORAGE_KEY,
-  WINTER_ROTATION_INDEX_STORAGE_KEY,
   WINTER_SCENERY_STORAGE_KEY,
-  WINTER_SESSION_VARIATION_KEY,
-  WINTER_VARIATIONS,
-  WINTER_VARIATION_OVERRIDE_KEY,
   createSeasonalSceneryStore,
+  holidaySeenStorageKey,
+  lastSceneStorageKey,
   resolveSeasonFromLocalDate,
+  sceneOverrideStorageKey,
+  sessionSceneStorageKey,
   type MinimalStorage,
   type SeasonId,
+  type SeasonalStoreOptions,
 } from "./seasonalStore";
-import { SNOW_DARK, SNOW_LIGHT } from "./winterSceneryEngine";
+import { SNOW_DARK, SNOW_LIGHT, mulberry32 } from "./winterSceneryEngine";
 import { createWinterSceneryStore, readWinterSceneryEnabled } from "./winterSceneryStore";
 import { computeWinterVariationLayout, drawWinterVariation } from "./winterVariations";
 
@@ -42,6 +45,32 @@ function createMemoryStorage(initial?: Record<string, string>): MinimalStorage &
       map.set(key, value);
     },
   };
+}
+
+const throwingStorage: MinimalStorage = {
+  getItem() {
+    throw new Error("denied");
+  },
+  setItem() {
+    throw new Error("denied");
+  },
+};
+
+// No holiday window is open on these days.
+const QUIET_WINTER_DAY = new Date(2027, 0, 20, 12);
+const HOLIDAY_LIGHTS_DAY = new Date(2026, 11, 19, 12);
+
+function launch(
+  ls: MinimalStorage | null,
+  now: Date,
+  extra?: Partial<SeasonalStoreOptions>,
+): ReturnType<typeof createSeasonalSceneryStore> {
+  return createSeasonalSceneryStore({
+    localStorage: ls,
+    sessionStorage: createMemoryStorage(),
+    now: () => now,
+    ...extra,
+  });
 }
 
 function createMockCanvasContext() {
@@ -165,158 +194,422 @@ function createMockCanvasContext() {
 }
 
 describe("seasonalStore", () => {
-  it("resolves meteorological season strictly from local calendar month across all 12 months", () => {
-    const expected: readonly SeasonId[] = [
-      "winter", // Jan (0)
-      "winter", // Feb (1)
-      "spring", // Mar (2)
-      "spring", // Apr (3)
-      "spring", // May (4)
-      "summer", // Jun (5)
-      "summer", // Jul (6)
-      "summer", // Aug (7)
-      "fall", // Sep (8)
-      "fall", // Oct (9)
-      "fall", // Nov (10)
-      "winter", // Dec (11)
+  it("resolves the meteorological season from the local date at every boundary", () => {
+    const cases: ReadonlyArray<readonly [Date, SeasonId]> = [
+      [new Date(2027, 1, 28, 23, 59), "winter"],
+      [new Date(2027, 2, 1, 0, 0), "spring"],
+      [new Date(2027, 4, 31, 23, 59), "spring"],
+      [new Date(2027, 5, 1, 0, 0), "summer"],
+      [new Date(2027, 7, 31, 23, 59), "summer"],
+      [new Date(2027, 8, 1, 0, 0), "fall"],
+      [new Date(2027, 10, 30, 23, 59), "fall"],
+      [new Date(2027, 11, 1, 0, 0), "winter"],
     ];
-
-    for (let month = 0; month < 12; month++) {
-      const localDate = new Date(2026, month, 15, 12, 0, 0);
-      expect(resolveSeasonFromLocalDate(localDate)).toBe(expected[month]);
+    for (const [date, season] of cases) {
+      expect(resolveSeasonFromLocalDate(date)).toBe(season);
     }
   });
 
-  it("rotates winter variations across launches (cottage -> igloo -> classic -> cottage)", () => {
-    expect(WINTER_VARIATIONS).toEqual(["cottage", "igloo", "classic"]);
+  it("never repeats the previous launch's scene and reaches every scene over many launches", () => {
     const ls = createMemoryStorage();
-
-    // Launch 1 (fresh sessionStorage) -> cottage
-    const ss1 = createMemoryStorage();
-    const store1 = createSeasonalSceneryStore({
-      localStorage: ls,
-      sessionStorage: ss1,
-      now: () => new Date(2026, 11, 19),
-    });
-    expect(store1.getSnapshot().sessionWinterVariation).toBe("cottage");
-    expect(store1.getSnapshot().activeWinterVariation).toBe("cottage");
-    expect(ls.getItem(WINTER_ROTATION_INDEX_STORAGE_KEY)).toBe("0");
-    expect(ss1.getItem(WINTER_SESSION_VARIATION_KEY)).toBe("cottage");
-
-    // Launch 2 (new sessionStorage) -> igloo
-    const ss2 = createMemoryStorage();
-    const store2 = createSeasonalSceneryStore({
-      localStorage: ls,
-      sessionStorage: ss2,
-      now: () => new Date(2026, 11, 19),
-    });
-    expect(store2.getSnapshot().sessionWinterVariation).toBe("igloo");
-    expect(ls.getItem(WINTER_ROTATION_INDEX_STORAGE_KEY)).toBe("1");
-
-    // Launch 3 -> classic
-    const ss3 = createMemoryStorage();
-    const store3 = createSeasonalSceneryStore({
-      localStorage: ls,
-      sessionStorage: ss3,
-      now: () => new Date(2026, 11, 19),
-    });
-    expect(store3.getSnapshot().sessionWinterVariation).toBe("classic");
-    expect(ls.getItem(WINTER_ROTATION_INDEX_STORAGE_KEY)).toBe("2");
-
-    // Launch 4 -> wraps back to cottage
-    const ss4 = createMemoryStorage();
-    const store4 = createSeasonalSceneryStore({
-      localStorage: ls,
-      sessionStorage: ss4,
-      now: () => new Date(2026, 11, 19),
-    });
-    expect(store4.getSnapshot().sessionWinterVariation).toBe("cottage");
-    expect(ls.getItem(WINTER_ROTATION_INDEX_STORAGE_KEY)).toBe("0");
+    const random = mulberry32(7);
+    const seen = new Set<string>();
+    let previous: string | null = null;
+    for (let i = 0; i < 200; i++) {
+      const scene = launch(ls, QUIET_WINTER_DAY, { random }).getSnapshot().activeScene;
+      expect(isSceneForSeason("winter", scene)).toBe(true);
+      expect(scene).not.toBe(previous);
+      expect(ls.getItem(lastSceneStorageKey("winter"))).toBe(scene);
+      seen.add(scene);
+      previous = scene;
+    }
+    expect([...seen].sort()).toEqual([...REGULAR_SCENES.winter].sort());
   });
 
-  it("keeps winter variation completely stable within a session without re-rotating", () => {
+  it("pins the launch pick for the session so reloads and remounts do not re-roll", () => {
     const ls = createMemoryStorage();
     const ss = createMemoryStorage();
-
     const first = createSeasonalSceneryStore({
       localStorage: ls,
       sessionStorage: ss,
-      now: () => new Date(2026, 0, 10),
+      now: () => QUIET_WINTER_DAY,
+      random: () => 0,
     });
-    expect(first.getSnapshot().sessionWinterVariation).toBe("cottage");
-    expect(ls.getItem(WINTER_ROTATION_INDEX_STORAGE_KEY)).toBe("0");
+    const scene = first.getSnapshot().activeScene;
+    expect(first.getSnapshot()).toBe(first.getSnapshot());
+    expect(ss.getItem(sessionSceneStorageKey("winter"))).toBe(scene);
 
-    // Re-instantiating within the same session (e.g., navigation/remount) must NOT rotate
-    const second = createSeasonalSceneryStore({
-      localStorage: ls,
-      sessionStorage: ss,
-      now: () => new Date(2026, 0, 10),
-    });
-    expect(second.getSnapshot().sessionWinterVariation).toBe("cottage");
-    expect(ls.getItem(WINTER_ROTATION_INDEX_STORAGE_KEY)).toBe("0");
+    for (const r of [0.2, 0.5, 0.9]) {
+      const reload = createSeasonalSceneryStore({
+        localStorage: ls,
+        sessionStorage: ss,
+        now: () => QUIET_WINTER_DAY,
+        random: () => r,
+      });
+      expect(reload.getSnapshot().activeScene).toBe(scene);
+    }
+    expect(ls.getItem(lastSceneStorageKey("winter"))).toBe(scene);
   });
 
-  it("supports manual season and winter variation overrides, refreshAutoSeason, and actions", () => {
+  it("persists per-season scene overrides that win over rotation, and ignores foreign ids", () => {
+    const ls = createMemoryStorage();
+    const store = launch(ls, QUIET_WINTER_DAY);
+    const emitted: unknown[] = [];
+    store.subscribe(() => emitted.push(store.getSnapshot()));
+
+    store.setSceneOverride("winter", "igloo");
+    expect(store.getSnapshot().sceneOverride).toBe("igloo");
+    expect(store.getSnapshot().activeScene).toBe("igloo");
+    expect(ls.getItem(sceneOverrideStorageKey("winter"))).toBe("igloo");
+
+    store.setSceneOverride("winter", "tulips");
+    store.setSceneOverride("winter", "igloo");
+    expect(emitted).toHaveLength(1);
+
+    store.setSceneOverride("spring", "tulips");
+    expect(store.getSnapshot().sceneOverrides.spring).toBe("tulips");
+    expect(store.getSnapshot().activeScene).toBe("igloo");
+
+    for (let i = 0; i < 5; i++) {
+      expect(launch(ls, QUIET_WINTER_DAY).getSnapshot().activeScene).toBe("igloo");
+    }
+    const springLaunch = launch(ls, new Date(2027, 3, 20));
+    expect(springLaunch.getSnapshot().activeScene).toBe("tulips");
+
+    store.setSceneOverride("winter", "auto");
+    expect(isSceneForSeason("winter", store.getSnapshot().activeScene)).toBe(true);
+    expect(store.getSnapshot().sceneOverride).toBe("auto");
+  });
+
+  it("shows a holiday scene on the first launch of its window, then only via rotation", () => {
+    const ls = createMemoryStorage();
+    const first = launch(ls, HOLIDAY_LIGHTS_DAY, { random: () => 0.5 });
+    expect(first.getSnapshot().activeScene).toBe("holiday-lights");
+    expect(first.getSnapshot().activeHolidayScenes).toEqual(["holiday-lights"]);
+    expect(ls.getItem(holidaySeenStorageKey("holiday-lights", 2026))).toBe("1");
+
+    const second = launch(ls, HOLIDAY_LIGHTS_DAY, { random: () => 0.99 });
+    expect(second.getSnapshot().activeScene).not.toBe("holiday-lights");
+
+    const random = mulberry32(3);
+    const picks = new Set<string>();
+    for (let i = 0; i < 60; i++) {
+      picks.add(launch(ls, HOLIDAY_LIGHTS_DAY, { random }).getSnapshot().activeScene);
+    }
+    expect(picks.has("holiday-lights")).toBe(true);
+
+    // Next year's window is a fresh reveal.
+    expect(launch(ls, new Date(2027, 11, 15)).getSnapshot().activeScene).toBe("holiday-lights");
+  });
+
+  it("keeps holidays out of rotation when holiday specials are off", () => {
+    const ls = createMemoryStorage();
+    const store = launch(ls, HOLIDAY_LIGHTS_DAY);
+    expect(store.getSnapshot().activeScene).toBe("holiday-lights");
+
+    store.setHolidaySpecials(false);
+    expect(ls.getItem(HOLIDAY_SPECIALS_STORAGE_KEY)).toBe("false");
+    expect(store.getSnapshot().holidaySpecials).toBe(false);
+    expect(REGULAR_SCENES.winter).toContain(store.getSnapshot().activeScene);
+    // Still listed in the menu as active today.
+    expect(store.getSnapshot().activeHolidayScenes).toEqual(["holiday-lights"]);
+
+    const fresh = createMemoryStorage({ [HOLIDAY_SPECIALS_STORAGE_KEY]: "false" });
+    const random = mulberry32(11);
+    for (let i = 0; i < 40; i++) {
+      const scene = launch(fresh, HOLIDAY_LIGHTS_DAY, { random }).getSnapshot().activeScene;
+      expect(REGULAR_SCENES.winter).toContain(scene);
+    }
+    expect(fresh.getItem(holidaySeenStorageKey("holiday-lights", 2026))).toBeNull();
+
+    // An explicit holiday override still works with specials off.
+    const explicit = launch(fresh, QUIET_WINTER_DAY);
+    explicit.setSceneOverride("winter", "valentines");
+    expect(explicit.getSnapshot().activeScene).toBe("valentines");
+  });
+
+  it("pins one pick per season while switching season overrides", () => {
     const ls = createMemoryStorage();
     const ss = createMemoryStorage();
-    let currentDate = new Date(2026, 11, 19); // winter
-
+    const random = mulberry32(5);
     const store = createSeasonalSceneryStore({
       localStorage: ls,
       sessionStorage: ss,
-      now: () => currentDate,
+      now: () => QUIET_WINTER_DAY,
+      random,
     });
+    const winterPick = store.getSnapshot().activeScene;
+    expect(ss.getItem(sessionSceneStorageKey("spring"))).toBeNull();
 
-    const snapshots: ReturnType<typeof store.getSnapshot>[] = [];
-    const unsub = store.subscribe(() => {
-      snapshots.push(store.getSnapshot());
-    });
-
-    // Referential stability when unchanged
-    const initialSnap = store.getSnapshot();
-    expect(store.getSnapshot()).toBe(initialSnap);
-    expect(initialSnap.resolvedSeason).toBe("winter");
-    expect(initialSnap.autoSeason).toBe("winter");
-
-    // Manual season override
     store.setSeasonOverride("spring");
-    expect(store.getSnapshot().seasonOverride).toBe("spring");
-    expect(store.getSnapshot().resolvedSeason).toBe("spring");
     expect(ls.getItem(SEASON_OVERRIDE_STORAGE_KEY)).toBe("spring");
+    const springPick = store.getSnapshot().activeScene;
+    expect(isSceneForSeason("spring", springPick)).toBe(true);
+    expect(ss.getItem(sessionSceneStorageKey("spring"))).toBe(springPick);
 
-    // Manual winter variation override
-    store.setWinterVariationOverride("igloo");
-    expect(store.getSnapshot().winterVariationOverride).toBe("igloo");
-    expect(store.getSnapshot().activeWinterVariation).toBe("igloo");
-    expect(ls.getItem(WINTER_VARIATION_OVERRIDE_KEY)).toBe("igloo");
-
-    // Back to auto season + date rolls into summer
+    store.setSeasonOverride("winter");
+    expect(store.getSnapshot().activeScene).toBe(winterPick);
+    store.setSeasonOverride("spring");
+    expect(store.getSnapshot().activeScene).toBe(springPick);
     store.setSeasonOverride("auto");
-    currentDate = new Date(2026, 6, 15);
+    expect(store.getSnapshot().resolvedSeason).toBe("winter");
+    expect(store.getSnapshot().activeScene).toBe(winterPick);
+  });
+
+  it("migrates the v2.2 winter variation override unless the new key exists", () => {
+    const legacy = createMemoryStorage({ [LEGACY_WINTER_VARIATION_OVERRIDE_KEY]: "igloo" });
+    const snap = launch(legacy, QUIET_WINTER_DAY).getSnapshot();
+    expect(snap.sceneOverrides.winter).toBe("igloo");
+    expect(snap.activeScene).toBe("igloo");
+
+    const both = createMemoryStorage({
+      [LEGACY_WINTER_VARIATION_OVERRIDE_KEY]: "igloo",
+      [sceneOverrideStorageKey("winter")]: "pond",
+    });
+    expect(launch(both, QUIET_WINTER_DAY).getSnapshot().activeScene).toBe("pond");
+
+    const legacyAuto = createMemoryStorage({ [LEGACY_WINTER_VARIATION_OVERRIDE_KEY]: "auto" });
+    expect(launch(legacyAuto, QUIET_WINTER_DAY).getSnapshot().sceneOverride).toBe("auto");
+  });
+
+  it("seeds the last winter scene from the v2.2 rotation index so upgrades avoid a repeat", () => {
+    const expectations: ReadonlyArray<readonly [string, string]> = [
+      ["0", "cottage"],
+      ["1", "igloo"],
+      ["2", "classic"],
+    ];
+    for (const [idx, lastShown] of expectations) {
+      for (let r = 0; r < 1; r += 0.1) {
+        const ls = createMemoryStorage({ [LEGACY_WINTER_ROTATION_INDEX_KEY]: idx });
+        const scene = launch(ls, QUIET_WINTER_DAY, { random: () => r }).getSnapshot().activeScene;
+        expect(scene).not.toBe(lastShown);
+      }
+    }
+  });
+
+  it("keeps the v2.2 session winter variation pinned for the rest of that session", () => {
+    const ls = createMemoryStorage();
+    const ss = createMemoryStorage({ [LEGACY_WINTER_SESSION_VARIATION_KEY]: "classic" });
+    const store = createSeasonalSceneryStore({
+      localStorage: ls,
+      sessionStorage: ss,
+      now: () => QUIET_WINTER_DAY,
+      random: () => 0,
+    });
+    expect(store.getSnapshot().activeScene).toBe("classic");
+    expect(ss.getItem(sessionSceneStorageKey("winter"))).toBe("classic");
+  });
+
+  it("falls back safely on corrupt values", () => {
+    const ls = createMemoryStorage({
+      [SEASON_OVERRIDE_STORAGE_KEY]: "monsoon",
+      [sceneOverrideStorageKey("winter")]: "tulips",
+      [sceneOverrideStorageKey("fall")]: "{}",
+      [MOTION_STORAGE_KEY]: "fast",
+      [HOLIDAY_SPECIALS_STORAGE_KEY]: "maybe",
+      [lastSceneStorageKey("winter")]: "\u0000",
+      [WINTER_SCENERY_STORAGE_KEY]: "yes",
+    });
+    const ss = createMemoryStorage({ [sessionSceneStorageKey("winter")]: "beach" });
+    const snap = createSeasonalSceneryStore({
+      localStorage: ls,
+      sessionStorage: ss,
+      now: () => QUIET_WINTER_DAY,
+    }).getSnapshot();
+    expect(snap.enabled).toBe(true);
+    expect(snap.seasonOverride).toBe("auto");
+    expect(snap.sceneOverrides).toEqual({
+      winter: "auto",
+      spring: "auto",
+      summer: "auto",
+      fall: "auto",
+    });
+    expect(snap.motion).toBe("system");
+    expect(snap.holidaySpecials).toBe(true);
+    expect(REGULAR_SCENES.winter).toContain(snap.activeScene);
+  });
+
+  it("keeps working when storage throws or is missing", () => {
+    for (const storage of [throwingStorage, null]) {
+      const store = createSeasonalSceneryStore({
+        localStorage: storage,
+        sessionStorage: storage,
+        now: () => HOLIDAY_LIGHTS_DAY,
+        random: () => 0,
+      });
+      expect(store.getSnapshot().enabled).toBe(true);
+      // Without a persistent "seen" marker the holiday must not take over every launch.
+      expect(store.getSnapshot().activeScene).toBe("cottage");
+      store.setEnabled(false);
+      store.setSeasonOverride("fall");
+      store.setSceneOverride("fall", "orchard");
+      store.setHolidaySpecials(false);
+      store.setMotionPreference("reduced");
+      const snap = store.getSnapshot();
+      expect(snap.enabled).toBe(false);
+      expect(snap.activeScene).toBe("orchard");
+      expect(snap.motion).toBe("reduced");
+    }
+  });
+
+  it("persists the motion preference", () => {
+    const ls = createMemoryStorage();
+    const store = launch(ls, QUIET_WINTER_DAY);
+    expect(store.getSnapshot().motion).toBe("system");
+    store.setMotionPreference("reduced");
+    expect(ls.getItem(MOTION_STORAGE_KEY)).toBe("reduced");
+    expect(launch(ls, QUIET_WINTER_DAY).getSnapshot().motion).toBe("reduced");
+    store.setMotionPreference("system");
+    expect(launch(ls, QUIET_WINTER_DAY).getSnapshot().motion).toBe("system");
+  });
+
+  it("refreshes the auto season by date, toggles enabled, and relays actions", () => {
+    const ls = createMemoryStorage();
+    let current = QUIET_WINTER_DAY;
+    const store = createSeasonalSceneryStore({
+      localStorage: ls,
+      sessionStorage: createMemoryStorage(),
+      now: () => current,
+    });
+    const initial = store.getSnapshot();
     store.refreshAutoSeason();
-    expect(store.getSnapshot().autoSeason).toBe("summer");
+    expect(store.getSnapshot()).toBe(initial);
+
+    current = new Date(2027, 6, 15);
+    store.refreshAutoSeason();
     expect(store.getSnapshot().resolvedSeason).toBe("summer");
+    expect(isSceneForSeason("summer", store.getSnapshot().activeScene)).toBe(true);
 
-    // Back to auto variation restores session-pinned variation
-    store.setWinterVariationOverride("auto");
-    expect(store.getSnapshot().activeWinterVariation).toBe("cottage");
-
-    // Toggle enabled
     expect(store.toggle()).toBe(false);
     expect(ls.getItem(WINTER_SCENERY_STORAGE_KEY)).toBe("false");
     store.setEnabled(true);
     expect(ls.getItem(WINTER_SCENERY_STORAGE_KEY)).toBe("true");
-    expect(snapshots.length).toBeGreaterThanOrEqual(6);
 
-    // Actions channel
     const actions: string[] = [];
-    const unsubAction = store.subscribeAction((a) => actions.push(a));
+    const stop = store.subscribeAction((a) => actions.push(a));
     store.emitAction("build-snowman");
     store.emitAction("reset-snow");
+    stop();
+    store.emitAction("reset-snow");
     expect(actions).toEqual(["build-snowman", "reset-snow"]);
+  });
 
-    unsubAction();
-    unsub();
+  describe("rotation is scoped to the season actually shown", () => {
+    const winterLast = lastSceneStorageKey("winter");
+    const fallLast = lastSceneStorageKey("fall");
+    const lightsSeen2026 = holidaySeenStorageKey("holiday-lights", 2026);
+
+    it("advances only Fall across fresh Fall-forced launches in December", () => {
+      const ls = createMemoryStorage({
+        [SEASON_OVERRIDE_STORAGE_KEY]: "fall",
+        [winterLast]: "igloo",
+      });
+      const random = mulberry32(21);
+      const first = launch(ls, HOLIDAY_LIGHTS_DAY, { random }).getSnapshot();
+      const second = launch(ls, HOLIDAY_LIGHTS_DAY, { random }).getSnapshot();
+      expect(first.resolvedSeason).toBe("fall");
+      expect(isSceneForSeason("fall", first.activeScene)).toBe(true);
+      expect(isSceneForSeason("fall", second.activeScene)).toBe(true);
+      expect(second.activeScene).not.toBe(first.activeScene);
+      expect(ls.getItem(fallLast)).toBe(second.activeScene);
+      expect(ls.getItem(winterLast)).toBe("igloo");
+      expect(ls.getItem(lightsSeen2026)).toBeNull();
+    });
+
+    it("stays pinned across same-session navigation, reloads, and refreshes", () => {
+      const ls = createMemoryStorage({ [SEASON_OVERRIDE_STORAGE_KEY]: "fall" });
+      const ss = createMemoryStorage();
+      const open = (r: number) =>
+        createSeasonalSceneryStore({
+          localStorage: ls,
+          sessionStorage: ss,
+          now: () => HOLIDAY_LIGHTS_DAY,
+          random: () => r,
+        });
+      const store = open(0);
+      const scene = store.getSnapshot().activeScene;
+      const snap = store.getSnapshot();
+      store.refreshAutoSeason();
+      expect(store.getSnapshot()).toBe(snap);
+      for (const r of [0.3, 0.6, 0.95]) {
+        expect(open(r).getSnapshot().activeScene).toBe(scene);
+      }
+      expect(ls.getItem(fallLast)).toBe(scene);
+      expect(ss.getItem(sessionSceneStorageKey("winter"))).toBeNull();
+    });
+
+    it("resumes Winter's own rotation when switching back after Fall-only launches", () => {
+      const ls = createMemoryStorage({ [winterLast]: "igloo" });
+      const random = mulberry32(8);
+      const fallStore = launch(ls, HOLIDAY_LIGHTS_DAY, { random });
+      // Launch already showed Winter (auto), so switch season before a Fall-only launch.
+      expect(fallStore.getSnapshot().activeScene).toBe("holiday-lights");
+      fallStore.setSeasonOverride("fall");
+      const winterAfterFirst = ls.getItem(winterLast);
+      for (let i = 0; i < 3; i++) launch(ls, HOLIDAY_LIGHTS_DAY, { random });
+      expect(ls.getItem(winterLast)).toBe(winterAfterFirst);
+
+      ls.setItem(SEASON_OVERRIDE_STORAGE_KEY, "auto");
+      const resumed = launch(ls, HOLIDAY_LIGHTS_DAY, { random }).getSnapshot();
+      expect(resumed.resolvedSeason).toBe("winter");
+      expect(resumed.activeScene).not.toBe(winterAfterFirst);
+      expect(ls.getItem(winterLast)).toBe(resumed.activeScene);
+    });
+
+    it("does not change the art when a holiday window opens at midnight mid-session", () => {
+      const ls = createMemoryStorage();
+      const ss = createMemoryStorage();
+      let now = new Date(2026, 11, 11, 23, 59);
+      const store = createSeasonalSceneryStore({
+        localStorage: ls,
+        sessionStorage: ss,
+        now: () => now,
+        random: () => 0.4,
+      });
+      const before = store.getSnapshot().activeScene;
+      expect(REGULAR_SCENES.winter).toContain(before);
+
+      now = new Date(2026, 11, 12, 0, 1);
+      store.refreshAutoSeason();
+      expect(store.getSnapshot().activeScene).toBe(before);
+      expect(store.getSnapshot().activeHolidayScenes).toEqual(["holiday-lights"]);
+      expect(ls.getItem(lightsSeen2026)).toBeNull();
+
+      const reload = createSeasonalSceneryStore({
+        localStorage: ls,
+        sessionStorage: ss,
+        now: () => now,
+      });
+      expect(reload.getSnapshot().activeScene).toBe(before);
+
+      expect(launch(ls, now).getSnapshot().activeScene).toBe("holiday-lights");
+    });
+
+    it("leaves rotation and holiday reveals alone while scenery is hidden", () => {
+      const ls = createMemoryStorage({
+        [WINTER_SCENERY_STORAGE_KEY]: "false",
+        [winterLast]: "igloo",
+      });
+      for (let i = 0; i < 3; i++) launch(ls, HOLIDAY_LIGHTS_DAY);
+      expect(ls.getItem(winterLast)).toBe("igloo");
+      expect(ls.getItem(lightsSeen2026)).toBeNull();
+
+      const store = launch(ls, HOLIDAY_LIGHTS_DAY);
+      store.setEnabled(true);
+      expect(store.getSnapshot().activeScene).toBe("holiday-lights");
+    });
+
+    it("lets a manual pick beat rotation and holidays across relaunches", () => {
+      const ls = createMemoryStorage();
+      launch(ls, QUIET_WINTER_DAY).setSceneOverride("winter", "pond");
+      const lastBefore = ls.getItem(winterLast);
+      const random = mulberry32(2);
+      for (let i = 0; i < 10; i++) {
+        expect(launch(ls, HOLIDAY_LIGHTS_DAY, { random }).getSnapshot().activeScene).toBe("pond");
+      }
+      expect(ls.getItem(lightsSeen2026)).toBeNull();
+      expect(ls.getItem(winterLast)).toBe(lastBefore);
+    });
   });
 
   it("maintains full backward compatibility via winterSceneryStore facade", () => {
@@ -373,7 +666,17 @@ describe("winterVariations", () => {
     const cornerDrop = new Float32Array(688).fill(0);
 
     const classicMock = createMockCanvasContext();
-    drawWinterVariation(classicMock.ctx, "classic", ridge, heights, cornerDrop, 12, true, false, SNOW_DARK);
+    drawWinterVariation(
+      classicMock.ctx,
+      "classic",
+      ridge,
+      heights,
+      cornerDrop,
+      12,
+      true,
+      false,
+      SNOW_DARK,
+    );
     expect(classicMock.counts.fill).toBe(0);
     expect(classicMock.counts.stroke).toBe(0);
 
@@ -395,7 +698,9 @@ describe("winterVariations", () => {
           expect(mock.counts.translate).toBeGreaterThanOrEqual(1);
           expect(mock.counts.fill).toBeGreaterThan(5);
           expect(mock.counts.stroke).toBeGreaterThan(2);
-          expect(mock.counts.createRadialGradient + mock.counts.createLinearGradient).toBeGreaterThan(2);
+          expect(
+            mock.counts.createRadialGradient + mock.counts.createLinearGradient,
+          ).toBeGreaterThan(2);
         }
       }
     }
@@ -487,7 +792,10 @@ describe("seasonalEngines", () => {
       for (const zones of [sampleSafeZones, composerZones, crowdedZones]) {
         for (const grow of [1, 0.7, 0.42]) {
           for (const width of [720, 420]) {
-            const placements = layoutSeasonalCardFrame(season, frameOptions(mock.ctx, zones, grow, width));
+            const placements = layoutSeasonalCardFrame(
+              season,
+              frameOptions(mock.ctx, zones, grow, width),
+            );
             expect(placements.length).toBeGreaterThan(0);
             for (const p of placements) {
               expect(p.x).toBeGreaterThanOrEqual(0);
@@ -551,7 +859,9 @@ describe("seasonalEngines", () => {
       expect(minSafeZoneDistance(p.x, p.y, zones).dist).toBeGreaterThanOrEqual(3);
     }
     // ...and the drift thins out as it approaches the contour (thickness slope-limited).
-    const near = moldedTop.filter((p) => p.x > rimControl.x + rimControl.w && p.x < rimControl.x + rimControl.w + 10);
+    const near = moldedTop.filter(
+      (p) => p.x > rimControl.x + rimControl.w && p.x < rimControl.x + rimControl.w + 10,
+    );
     for (const p of near) expect(p.y).toBeLessThan(8);
     const thick = openTop.filter((p) => p.x > 690);
     expect(Math.max(...thick.map((p) => p.y))).toBeGreaterThan(12);
@@ -571,7 +881,11 @@ describe("seasonalEngines", () => {
         expect(buds.length).toBeGreaterThanOrEqual(2);
         expect(blossoms.length).toBeGreaterThanOrEqual(3);
         // Bottom-left grass / petal tuck.
-        expect(placements.some((p) => (p.kind === "blade" || p.kind === "petal") && p.y > 90 && p.x < 200)).toBe(true);
+        expect(
+          placements.some(
+            (p) => (p.kind === "blade" || p.kind === "petal") && p.y > 90 && p.x < 200,
+          ),
+        ).toBe(true);
       }
       for (const p of [...twig, ...buds, ...blossoms]) {
         expect(isAreaClearOfSafeZones(p.x, p.y, p.r, zones, 3)).toBe(true);
@@ -698,22 +1012,41 @@ describe("seasonalEngines", () => {
     // Repeated fast sweeps straight over BOTH decorated shoulders clear every column cleanly (no stuck blocks).
     for (let pass = 0; pass < 4; pass++) {
       for (let i = 0; i < 36; i++) {
-        engine.handlePointerMove(ridge.x + 18 + i * 18, 110, 18, 0, false, 40 + pass + i * 0.016, 0.016);
+        engine.handlePointerMove(
+          ridge.x + 18 + i * 18,
+          110,
+          18,
+          0,
+          false,
+          40 + pass + i * 0.016,
+          0.016,
+        );
       }
     }
     const swept = probeSeasonalSkyEngine(engine);
     if (!swept) return;
-    const leftPeakBefore = Math.max(...before.ridgeHeights.slice(0, Math.floor(before.ridgeHeights.length * 0.3)));
-    const rightPeakBefore = Math.max(...before.ridgeHeights.slice(Math.floor(before.ridgeHeights.length * 0.7)));
-    const leftPeakAfter = Math.max(...swept.ridgeHeights.slice(0, Math.floor(swept.ridgeHeights.length * 0.3)));
-    const rightPeakAfter = Math.max(...swept.ridgeHeights.slice(Math.floor(swept.ridgeHeights.length * 0.7)));
+    const leftPeakBefore = Math.max(
+      ...before.ridgeHeights.slice(0, Math.floor(before.ridgeHeights.length * 0.3)),
+    );
+    const rightPeakBefore = Math.max(
+      ...before.ridgeHeights.slice(Math.floor(before.ridgeHeights.length * 0.7)),
+    );
+    const leftPeakAfter = Math.max(
+      ...swept.ridgeHeights.slice(0, Math.floor(swept.ridgeHeights.length * 0.3)),
+    );
+    const rightPeakAfter = Math.max(
+      ...swept.ridgeHeights.slice(Math.floor(swept.ridgeHeights.length * 0.7)),
+    );
     expect(leftPeakAfter).toBeLessThan(leftPeakBefore * 0.35);
     expect(rightPeakAfter).toBeLessThan(rightPeakBefore * 0.35);
 
     // No cliff walls between adjacent columns.
     let maxStep = 0;
     for (let i = 16; i < swept.ridgeHeights.length - 17; i++) {
-      maxStep = Math.max(maxStep, Math.abs((swept.ridgeHeights[i] ?? 0) - (swept.ridgeHeights[i + 1] ?? 0)));
+      maxStep = Math.max(
+        maxStep,
+        Math.abs((swept.ridgeHeights[i] ?? 0) - (swept.ridgeHeights[i + 1] ?? 0)),
+      );
     }
     expect(maxStep).toBeLessThan(2.0);
 
@@ -721,7 +1054,9 @@ describe("seasonalEngines", () => {
     const refillMock = createMockCanvasContext();
     for (let i = 0; i < 120; i++) engine.stepAndDraw(refillMock.ctx, 50 + i * 0.05, 0.05, true);
     const refilled = probeSeasonalSkyEngine(engine);
-    expect(Math.max(...(refilled?.ridgeHeights.slice(0, 200) ?? [0]))).toBeGreaterThan(leftPeakAfter + 1.0);
+    expect(Math.max(...(refilled?.ridgeHeights.slice(0, 200) ?? [0]))).toBeGreaterThan(
+      leftPeakAfter + 1.0,
+    );
 
     engine.reset();
     const reset = probeSeasonalSkyEngine(engine);
@@ -772,7 +1107,15 @@ describe("seasonalEngines", () => {
     // Fast sweep across the ridge clears leaf volume down and launches flying maple/oak gusts.
     for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < 30; i++) {
-        engine.handlePointerMove(ridge.x + 20 + i * 22, 110, 22, 0, false, 30 + pass + i * 0.016, 0.016);
+        engine.handlePointerMove(
+          ridge.x + 20 + i * 22,
+          110,
+          22,
+          0,
+          false,
+          30 + pass + i * 0.016,
+          0.016,
+        );
       }
     }
     const swept = probeSeasonalSkyEngine(engine);

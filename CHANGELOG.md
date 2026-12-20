@@ -2,6 +2,32 @@
 
 All notable changes to T3 Seasonal Scenery are documented in this file.
 
+## `v2.3.0` — 2026-12-19
+
+### Added
+- **Named scenes for every season** with the same menu pattern as the winter scene picker (`Rotate each launch`, then named scenes):
+  - Winter: new `Pine grove` (snow-laden conifers that shed snow when brushed) and `Frozen pond` (ice glint, cattails, bench and skates) alongside `Warm-lit house`, `Igloo` and `Quiet classic`.
+  - Spring: `Blossoms & daisies` (default), `Tulip garden` (planter box with swaying tulips and a watering can) and `Spring showers` (umbrella, puddle ripples, light rain, snail).
+  - Summer: `Sandy beach` (default), `Sandcastle` (crumbles a little on fast sweeps and rebuilds) and `Tide pool` (starfish, shells, and a crab that scuttles from fast cursors and returns).
+  - Fall: `Leaf carpet` (default), `Apple orchard` (apple crate, loose apples roll) and `Woodland` (mossy stump, mushrooms, acorns, and a hedgehog that tucks in).
+- **Date-windowed holiday specials** (local calendar only): Holiday lights, New Year's Eve, Lunar New Year, Valentine's Day, St. Patrick's Day, Easter (computed), Midsummer, Summer fireworks (sparse, slow-fading, no strobing), Halloween and Harvest (US Thanksgiving week). The first launch inside a window shows the special once; afterwards it joins the rotation. Listed with dates under `Holiday specials`, selectable any time, and excludable via `Holiday specials in rotation`.
+- **`Reduce motion` menu option** (in addition to `prefers-reduced-motion`) that freezes the scenery into a complete still frame.
+- **Tactile seasonal piles:** slow cursor motion gathers fall leaves into a heap and a quick flick scatters them in tumbling gusts that land back on the carpet; spring petals sweep into small drifts; summer shells and pebbles tumble and settle.
+- Per-season reset actions (`Reset Leaves`, `Reset Petals`, `Reset Sand`) next to the winter actions.
+
+### Changed
+- `Rotate each launch` now applies to every season: one eligible scene is chosen per app launch for the season actually shown, pinned for the session in `sessionStorage` (no re-roll on thread switches or reloads), never repeating the previous launch's scene when another is eligible. Each season keeps its own rotation, a manual pick always wins and persists, and hidden scenery does not advance rotation.
+- Existing `winter-variation-override`, `winter-rotation-index` and `session-winter-variation` values migrate automatically to the new per-season keys (`t3code:seasonal-scenery:scene-override:<season>`, `last-scene:<season>`, `session-scene:<season>`, `holiday-seen:<scene>:<year>`, `holiday-specials`, `motion`).
+- The Spring/Summer/Fall engines are split into per-season modules (`fallSeason.ts`, `springSeason.ts`, `summerSeason.ts`, `seasonalShared.ts`), with `sceneCatalog.ts` holding scene ids and holiday windows.
+
+### Unchanged
+- Winter snow physics, snowman ground lock, multi-line frost envelopes, composer safe zones, controls and keyboard behavior.
+
+### Verified
+- `git apply --check` and `git apply` passed on a clean detached checkout of `6da2eccc26c15a661ef1247c0630867f341a4308`.
+- Sanitized Scenery tests in that checkout: 84/84 unit tests (8 files) and 2/2 browser tests passed; `vp run check` clean on all 27 patched files; `vp build` succeeded.
+- Real built-frontend checks against an isolated T3 server and synthetic workspace: genuine-relaunch rotation suite, every scene rendered in dark theme (defaults and Holiday lights also in light), zero scenery pixels over composer controls, no click interception, reduced-motion stops the loop, no audio, per-frame cost on par with v2.2.2, and clean teardown.
+
 ## `v2.2.2` — 2026-12-19
 
 ### Fixed

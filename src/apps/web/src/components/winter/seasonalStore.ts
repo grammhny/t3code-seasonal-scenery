@@ -1,29 +1,49 @@
 /**
- * Local-only preference and seasonal rotation store for Seasonal Scenery v2.
- *
- * Strictly zero network calls, zero geolocation, and zero identity collection:
- * - Auto-season is resolved strictly from the local calendar month (`Date.getMonth()`).
- * - Winter variations rotate once per launch/session (`cottage` -> `igloo` -> `classic`),
- *   pinned in `sessionStorage` for the duration of the session so route/thread navigation
- *   never causes flicker or re-rotation.
- * - All user overrides persist strictly in `localStorage`.
+ * Local-only Seasonal Scenery preferences and per-launch scene rotation. Zero network,
+ * geolocation or identity: seasons come from the local calendar, overrides live in localStorage.
  */
+
+import {
+  REGULAR_SCENES,
+  activeHolidayScenes,
+  activeHolidayWindows,
+  isHolidayScene,
+  isSceneForSeason,
+  type SceneId,
+} from "./sceneCatalog";
 
 export const WINTER_SCENERY_STORAGE_KEY = "t3code:winter-scenery:enabled";
 export const SEASON_OVERRIDE_STORAGE_KEY = "t3code:seasonal-scenery:season-override";
-export const WINTER_VARIATION_OVERRIDE_KEY = "t3code:seasonal-scenery:winter-variation-override";
-export const WINTER_ROTATION_INDEX_STORAGE_KEY = "t3code:seasonal-scenery:winter-rotation-index";
-export const WINTER_SESSION_VARIATION_KEY = "t3code:seasonal-scenery:session-winter-variation";
+export const HOLIDAY_SPECIALS_STORAGE_KEY = "t3code:seasonal-scenery:holiday-specials";
+export const MOTION_STORAGE_KEY = "t3code:seasonal-scenery:motion";
+const SCENE_OVERRIDE_KEY_PREFIX = "t3code:seasonal-scenery:scene-override:";
+const SESSION_SCENE_KEY_PREFIX = "t3code:seasonal-scenery:session-scene:";
+const LAST_SCENE_KEY_PREFIX = "t3code:seasonal-scenery:last-scene:";
+const HOLIDAY_SEEN_KEY_PREFIX = "t3code:seasonal-scenery:holiday-seen:";
+
+/** v2.2 winter-only keys, read once as fallbacks so upgrading users keep their choice. */
+export const LEGACY_WINTER_VARIATION_OVERRIDE_KEY =
+  "t3code:seasonal-scenery:winter-variation-override";
+export const LEGACY_WINTER_ROTATION_INDEX_KEY = "t3code:seasonal-scenery:winter-rotation-index";
+export const LEGACY_WINTER_SESSION_VARIATION_KEY =
+  "t3code:seasonal-scenery:session-winter-variation";
+const LEGACY_WINTER_ROTATION = ["cottage", "igloo", "classic"] as const;
 
 export const SEASONS = ["winter", "spring", "summer", "fall"] as const;
 export type SeasonId = (typeof SEASONS)[number];
 export type SeasonOverride = "auto" | SeasonId;
-
-export const WINTER_VARIATIONS = ["cottage", "igloo", "classic"] as const;
-export type WinterVariation = (typeof WINTER_VARIATIONS)[number];
-export type WinterVariationOverride = "auto" | WinterVariation;
+export type SceneOverride = "auto" | SceneId;
+export type SceneOverrides = Readonly<Record<SeasonId, SceneOverride>>;
+export type MotionPreference = "system" | "reduced";
 
 export type SeasonalAction = "build-snowman" | "reset-snow";
+
+const DEFAULT_SCENE: Readonly<Record<SeasonId, SceneId>> = {
+  winter: "cottage",
+  spring: "blossom",
+  summer: "beach",
+  fall: "leaves",
+};
 
 export interface MinimalStorage {
   getItem(key: string): string | null;
@@ -35,15 +55,23 @@ export interface SeasonalSceneryState {
   readonly seasonOverride: SeasonOverride;
   readonly resolvedSeason: SeasonId;
   readonly autoSeason: SeasonId;
-  readonly winterVariationOverride: WinterVariationOverride;
-  readonly sessionWinterVariation: WinterVariation;
-  readonly activeWinterVariation: WinterVariation;
+  readonly sceneOverrides: SceneOverrides;
+  /** Scene override of the resolved season. */
+  readonly sceneOverride: SceneOverride;
+  /** Scene drawn for the resolved season (override, else this launch's rotation pick). */
+  readonly activeScene: SceneId;
+  /** Holiday scenes of the resolved season whose window contains today. */
+  readonly activeHolidayScenes: readonly SceneId[];
+  readonly holidaySpecials: boolean;
+  readonly motion: MotionPreference;
 }
 
 export interface SeasonalStoreOptions {
   readonly localStorage?: MinimalStorage | null | undefined;
   readonly sessionStorage?: MinimalStorage | null | undefined;
   readonly now?: (() => Date) | undefined;
+  /** Uniform [0, 1) source for rotation picks. */
+  readonly random?: (() => number) | undefined;
 }
 
 export interface SeasonalSceneryStore {
@@ -51,11 +79,30 @@ export interface SeasonalSceneryStore {
   setEnabled(next: boolean): void;
   toggle(): boolean;
   setSeasonOverride(next: SeasonOverride): void;
-  setWinterVariationOverride(next: WinterVariationOverride): void;
+  setSceneOverride(season: SeasonId, next: SceneOverride): void;
+  setHolidaySpecials(next: boolean): void;
+  setMotionPreference(next: MotionPreference): void;
   refreshAutoSeason(date?: Date): void;
   subscribe(listener: () => void): () => void;
   emitAction(action: SeasonalAction): void;
   subscribeAction(listener: (action: SeasonalAction) => void): () => void;
+}
+
+export function sceneOverrideStorageKey(season: SeasonId): string {
+  return SCENE_OVERRIDE_KEY_PREFIX + season;
+}
+
+export function sessionSceneStorageKey(season: SeasonId): string {
+  return SESSION_SCENE_KEY_PREFIX + season;
+}
+
+export function lastSceneStorageKey(season: SeasonId): string {
+  return LAST_SCENE_KEY_PREFIX + season;
+}
+
+/** One marker per holiday window, keyed by the window's start year. */
+export function holidaySeenStorageKey(scene: SceneId, windowStartYear: number): string {
+  return `${HOLIDAY_SEEN_KEY_PREFIX}${scene}:${windowStartYear}`;
 }
 
 export function isSeasonId(value: unknown): value is SeasonId {
@@ -66,12 +113,12 @@ export function isSeasonOverride(value: unknown): value is SeasonOverride {
   return value === "auto" || isSeasonId(value);
 }
 
-export function isWinterVariation(value: unknown): value is WinterVariation {
-  return value === "cottage" || value === "igloo" || value === "classic";
+export function isSceneOverrideForSeason(season: SeasonId, value: unknown): value is SceneOverride {
+  return value === "auto" || isSceneForSeason(season, value);
 }
 
-export function isWinterVariationOverride(value: unknown): value is WinterVariationOverride {
-  return value === "auto" || isWinterVariation(value);
+export function isMotionPreference(value: unknown): value is MotionPreference {
+  return value === "system" || value === "reduced";
 }
 
 /**
@@ -125,136 +172,170 @@ function safeSetItem(
   storage: Pick<MinimalStorage, "setItem"> | null | undefined,
   key: string,
   value: string,
-): void {
-  if (!storage) return;
+): boolean {
+  if (!storage) return false;
   try {
     storage.setItem(key, value);
+    return true;
   } catch {
-    // Ignore storage quota or private browsing errors.
+    return false;
   }
 }
 
-export function readSeasonalEnabled(
-  storage?: Pick<MinimalStorage, "getItem"> | null,
-): boolean {
-  const target = storage !== undefined ? storage : safeBrowserLocalStorage();
-  const raw = safeGetItem(target, WINTER_SCENERY_STORAGE_KEY);
-  if (raw === "false") return false;
-  if (raw === "true") return true;
-  return true;
+function resolveTarget(
+  storage: Pick<MinimalStorage, "getItem"> | null | undefined,
+): Pick<MinimalStorage, "getItem"> | null {
+  return storage !== undefined ? storage : safeBrowserLocalStorage();
+}
+
+export function readSeasonalEnabled(storage?: Pick<MinimalStorage, "getItem"> | null): boolean {
+  return safeGetItem(resolveTarget(storage), WINTER_SCENERY_STORAGE_KEY) !== "false";
 }
 
 export function readSeasonOverride(
   storage?: Pick<MinimalStorage, "getItem"> | null,
 ): SeasonOverride {
-  const target = storage !== undefined ? storage : safeBrowserLocalStorage();
-  const raw = safeGetItem(target, SEASON_OVERRIDE_STORAGE_KEY);
+  const raw = safeGetItem(resolveTarget(storage), SEASON_OVERRIDE_STORAGE_KEY);
   return isSeasonOverride(raw) ? raw : "auto";
 }
 
-export function readWinterVariationOverride(
+export function readSceneOverride(
+  season: SeasonId,
   storage?: Pick<MinimalStorage, "getItem"> | null,
-): WinterVariationOverride {
-  const target = storage !== undefined ? storage : safeBrowserLocalStorage();
-  const raw = safeGetItem(target, WINTER_VARIATION_OVERRIDE_KEY);
-  return isWinterVariationOverride(raw) ? raw : "auto";
+): SceneOverride {
+  const target = resolveTarget(storage);
+  let raw = safeGetItem(target, sceneOverrideStorageKey(season));
+  if (raw === null && season === "winter") {
+    raw = safeGetItem(target, LEGACY_WINTER_VARIATION_OVERRIDE_KEY);
+  }
+  return isSceneOverrideForSeason(season, raw) ? raw : "auto";
 }
 
-/**
- * Resolves the session-pinned winter variation:
- * - If `sessionStorage` already holds a valid variation, reuses it without advancing the counter.
- * - Otherwise advances the local rotation index `(idx + 1) % 3`, persists it to `localStorage`,
- *   and pins the chosen variation in `sessionStorage` for the rest of the launch.
- */
-export function resolveSessionWinterVariation(
-  localStorageTarget?: MinimalStorage | null,
-  sessionStorageTarget?: MinimalStorage | null,
-): WinterVariation {
-  const ls = localStorageTarget !== undefined ? localStorageTarget : safeBrowserLocalStorage();
-  const ss = sessionStorageTarget !== undefined ? sessionStorageTarget : safeBrowserSessionStorage();
-
-  const existing = safeGetItem(ss, WINTER_SESSION_VARIATION_KEY);
-  if (isWinterVariation(existing)) {
-    return existing;
-  }
-
-  const rawIdx = safeGetItem(ls, WINTER_ROTATION_INDEX_STORAGE_KEY);
-  let idx = -1;
-  if (rawIdx !== null) {
-    const parsed = Number.parseInt(rawIdx, 10);
-    if (Number.isFinite(parsed)) {
-      idx = parsed;
-    }
-  }
-
-  const len = WINTER_VARIATIONS.length;
-  const nextIdx = (((idx + 1) % len) + len) % len;
-  const chosen: WinterVariation = WINTER_VARIATIONS[nextIdx] ?? "cottage";
-
-  safeSetItem(ls, WINTER_ROTATION_INDEX_STORAGE_KEY, String(nextIdx));
-  safeSetItem(ss, WINTER_SESSION_VARIATION_KEY, chosen);
-
-  return chosen;
+export function readHolidaySpecialsEnabled(
+  storage?: Pick<MinimalStorage, "getItem"> | null,
+): boolean {
+  return safeGetItem(resolveTarget(storage), HOLIDAY_SPECIALS_STORAGE_KEY) !== "false";
 }
 
-function buildState(
-  enabled: boolean,
-  seasonOverride: SeasonOverride,
-  autoSeason: SeasonId,
-  winterVariationOverride: WinterVariationOverride,
-  sessionWinterVariation: WinterVariation,
-): SeasonalSceneryState {
-  const resolvedSeason: SeasonId = seasonOverride === "auto" ? autoSeason : seasonOverride;
-  const activeWinterVariation: WinterVariation =
-    winterVariationOverride === "auto" ? sessionWinterVariation : winterVariationOverride;
+export function readMotionPreference(
+  storage?: Pick<MinimalStorage, "getItem"> | null,
+): MotionPreference {
+  const raw = safeGetItem(resolveTarget(storage), MOTION_STORAGE_KEY);
+  return isMotionPreference(raw) ? raw : "system";
+}
+
+function readLastScene(season: SeasonId, ls: MinimalStorage | null): string | null {
+  const raw = safeGetItem(ls, lastSceneStorageKey(season));
+  if (raw !== null || season !== "winter") return raw;
+  const idx = Number.parseInt(safeGetItem(ls, LEGACY_WINTER_ROTATION_INDEX_KEY) ?? "", 10);
+  if (!Number.isFinite(idx)) return null;
+  const len = LEGACY_WINTER_ROTATION.length;
+  return LEGACY_WINTER_ROTATION[((idx % len) + len) % len] ?? null;
+}
+
+function readOverrides(ls: MinimalStorage | null): SceneOverrides {
   return {
-    enabled,
-    seasonOverride,
-    resolvedSeason,
-    autoSeason,
-    winterVariationOverride,
-    sessionWinterVariation,
-    activeWinterVariation,
+    winter: readSceneOverride("winter", ls),
+    spring: readSceneOverride("spring", ls),
+    summer: readSceneOverride("summer", ls),
+    fall: readSceneOverride("fall", ls),
   };
 }
 
-export function createSeasonalSceneryStore(
-  options?: SeasonalStoreOptions,
-): SeasonalSceneryStore {
+export function createSeasonalSceneryStore(options?: SeasonalStoreOptions): SeasonalSceneryStore {
   const getLocal = (): MinimalStorage | null =>
     options?.localStorage !== undefined ? options.localStorage : safeBrowserLocalStorage();
   const getSession = (): MinimalStorage | null =>
     options?.sessionStorage !== undefined ? options.sessionStorage : safeBrowserSessionStorage();
   const getNow = options?.now ?? (() => new Date());
+  const random = options?.random ?? Math.random;
 
   const lsInit = getLocal();
-  const ssInit = getSession();
-
   let enabled = readSeasonalEnabled(lsInit);
   let seasonOverride = readSeasonOverride(lsInit);
-  let autoSeason = resolveSeasonFromLocalDate(getNow());
-  let winterVariationOverride = readWinterVariationOverride(lsInit);
-  const sessionWinterVariation = resolveSessionWinterVariation(lsInit, ssInit);
+  let sceneOverrides = readOverrides(lsInit);
+  let holidaySpecials = readHolidaySpecialsEnabled(lsInit);
+  let motion = readMotionPreference(lsInit);
+  let today = getNow();
+  let autoSeason = resolveSeasonFromLocalDate(today);
+  const launchPicks = new Map<SeasonId, SceneId>();
 
-  let snapshot = buildState(
-    enabled,
-    seasonOverride,
-    autoSeason,
-    winterVariationOverride,
-    sessionWinterVariation,
-  );
+  // Rotation pick for one season, made the first time that season is shown in this launch.
+  function pickLaunchScene(season: SeasonId): SceneId {
+    const ls = getLocal();
+    const ss = getSession();
+    const holidays = holidaySpecials ? activeHolidayWindows(season, today) : [];
+    const eligible: SceneId[] = [...REGULAR_SCENES[season], ...holidays.map((w) => w.scene)];
+    const sessionKey = sessionSceneStorageKey(season);
 
+    let pinned = safeGetItem(ss, sessionKey);
+    if (pinned === null && season === "winter") {
+      pinned = safeGetItem(ss, LEGACY_WINTER_SESSION_VARIATION_KEY);
+    }
+    const pinnedScene = eligible.find((scene) => scene === pinned);
+    if (pinnedScene) {
+      safeSetItem(ss, sessionKey, pinnedScene);
+      return pinnedScene;
+    }
+
+    let chosen: SceneId | undefined;
+    for (const w of holidays) {
+      const seenKey = holidaySeenStorageKey(w.scene, w.start.getFullYear());
+      // Only force the reveal when the marker persists, or it would show every launch.
+      if (safeGetItem(ls, seenKey) === null && safeSetItem(ls, seenKey, "1")) {
+        chosen = w.scene;
+        break;
+      }
+    }
+    if (!chosen) {
+      const last = readLastScene(season, ls);
+      const pool = eligible.length > 1 ? eligible.filter((scene) => scene !== last) : eligible;
+      const r = random();
+      const idx = Math.floor(
+        (Number.isFinite(r) ? Math.min(Math.max(r, 0), 0.999999) : 0) * pool.length,
+      );
+      chosen = pool[idx] ?? DEFAULT_SCENE[season];
+    }
+    safeSetItem(ls, lastSceneStorageKey(season), chosen);
+    safeSetItem(ss, sessionKey, chosen);
+    return chosen;
+  }
+
+  function activeSceneFor(season: SeasonId): SceneId {
+    const override = sceneOverrides[season];
+    if (override !== "auto") return override;
+    let pick = launchPicks.get(season);
+    // Hidden scenery must not advance rotation or spend a holiday reveal.
+    if (!pick && !enabled) return DEFAULT_SCENE[season];
+    if (!pick) {
+      pick = pickLaunchScene(season);
+      launchPicks.set(season, pick);
+    }
+    return pick;
+  }
+
+  function buildState(): SeasonalSceneryState {
+    const resolvedSeason: SeasonId = seasonOverride === "auto" ? autoSeason : seasonOverride;
+    return {
+      enabled,
+      seasonOverride,
+      resolvedSeason,
+      autoSeason,
+      sceneOverrides,
+      sceneOverride: sceneOverrides[resolvedSeason],
+      activeScene: activeSceneFor(resolvedSeason),
+      activeHolidayScenes: activeHolidayScenes(resolvedSeason, today),
+      holidaySpecials,
+      motion,
+    };
+  }
+
+  let snapshot = buildState();
   const listeners = new Set<() => void>();
   const actionListeners = new Set<(action: SeasonalAction) => void>();
 
   function commit(): void {
-    snapshot = buildState(
-      enabled,
-      seasonOverride,
-      autoSeason,
-      winterVariationOverride,
-      sessionWinterVariation,
-    );
+    snapshot = buildState();
     for (const listener of listeners) {
       try {
         listener();
@@ -287,17 +368,37 @@ export function createSeasonalSceneryStore(
       safeSetItem(getLocal(), SEASON_OVERRIDE_STORAGE_KEY, value);
       commit();
     },
-    setWinterVariationOverride(next: WinterVariationOverride) {
-      const value: WinterVariationOverride = isWinterVariationOverride(next) ? next : "auto";
-      if (value === winterVariationOverride) return;
-      winterVariationOverride = value;
-      safeSetItem(getLocal(), WINTER_VARIATION_OVERRIDE_KEY, value);
+    setSceneOverride(season: SeasonId, next: SceneOverride) {
+      if (!isSeasonId(season) || !isSceneOverrideForSeason(season, next)) return;
+      if (sceneOverrides[season] === next) return;
+      sceneOverrides = { ...sceneOverrides, [season]: next };
+      safeSetItem(getLocal(), sceneOverrideStorageKey(season), next);
+      commit();
+    },
+    setHolidaySpecials(next: boolean) {
+      const value = Boolean(next);
+      if (value === holidaySpecials) return;
+      holidaySpecials = value;
+      safeSetItem(getLocal(), HOLIDAY_SPECIALS_STORAGE_KEY, value ? "true" : "false");
+      if (!value) {
+        for (const [season, pick] of launchPicks) {
+          if (isHolidayScene(pick)) launchPicks.delete(season);
+        }
+      }
+      commit();
+    },
+    setMotionPreference(next: MotionPreference) {
+      const value: MotionPreference = isMotionPreference(next) ? next : "system";
+      if (value === motion) return;
+      motion = value;
+      safeSetItem(getLocal(), MOTION_STORAGE_KEY, value);
       commit();
     },
     refreshAutoSeason(date?: Date) {
-      const nextAuto = resolveSeasonFromLocalDate(date ?? getNow());
-      if (nextAuto === autoSeason) return;
-      autoSeason = nextAuto;
+      const next = date ?? getNow();
+      if (next.toDateString() === today.toDateString()) return;
+      today = next;
+      autoSeason = resolveSeasonFromLocalDate(next);
       commit();
     },
     subscribe(listener: () => void) {
@@ -346,8 +447,16 @@ export function setSeasonOverride(next: SeasonOverride): void {
   defaultStore.setSeasonOverride(next);
 }
 
-export function setWinterVariationOverride(next: WinterVariationOverride): void {
-  defaultStore.setWinterVariationOverride(next);
+export function setSceneOverride(season: SeasonId, next: SceneOverride): void {
+  defaultStore.setSceneOverride(season, next);
+}
+
+export function setHolidaySpecialsEnabled(next: boolean): void {
+  defaultStore.setHolidaySpecials(next);
+}
+
+export function setMotionPreference(next: MotionPreference): void {
+  defaultStore.setMotionPreference(next);
 }
 
 export function refreshAutoSeason(date?: Date): void {

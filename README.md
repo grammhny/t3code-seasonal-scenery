@@ -1,8 +1,24 @@
-# T3 Seasonal Scenery (v2.2.2)
+# T3 Seasonal Scenery (v2.3.0)
 
 Unofficial, sanitized Canvas 2D seasonal scenery patch and custom-frontend source package for **T3 Code Desktop** (`pingdotgg/t3code`).
 
 > **Unofficial custom frontend.** This project is not affiliated with or endorsed by T3 Tools Inc. Custom frontends execute with T3 Code's desktop permissions — always audit the source/patch before building and make the **Trust and Use** decision manually.
+
+## What's New in v2.3.0
+
+- **Named scenes for every season, same simple menu:** The `Winter scene` pattern (`Rotate each launch`, then named scenes) now exists for every season. Pick a scene by name, or leave `Rotate each launch` on.
+  - **Winter:** `Warm-lit house`, `Igloo`, `Quiet classic`, plus new `Pine grove` and `Frozen pond`.
+  - **Spring:** `Blossoms & daisies`, `Tulip garden`, `Spring showers`.
+  - **Summer:** `Sandy beach`, `Sandcastle`, `Tide pool`.
+  - **Fall:** `Leaf carpet`, `Apple orchard`, `Woodland`.
+- **Rotate each launch, not each chat:** A new eligible scene is chosen once per app launch for the season that is actually showing, kept for the whole session (thread switches and reloads don't re-roll), and never repeats the previous launch's scene when another is available. Each season keeps its own rotation; a manual pick always wins and persists.
+- **Holiday specials, by local date:** Holiday lights (Dec 12–30), New Year's Eve (Dec 31–Jan 1), Lunar New Year, Valentine's Day (Feb 11–14), St. Patrick's Day (Mar 14–17), Easter (the week before Easter Sunday), Midsummer (Jun 19–24), Summer fireworks (Jul 1–5), Halloween (Oct 24–31) and Harvest (US Thanksgiving week).
+  - The first launch inside a holiday's dates shows it once; after that it simply joins the rotation.
+  - Holidays are listed with their dates under `Holiday specials` in the menu, can be picked any time, and can be left out of rotation with `Holiday specials in rotation`.
+- **More to touch:** Slow cursor motion now gathers fall leaves into a heap under the cursor and a quick flick scatters them; spring petals sweep into little drifts; summer shells tumble and settle.
+  - Scene props react too: the sandcastle crumbles a little and rebuilds, the tide-pool crab scuttles off and wanders back, the hedgehog tucks in, the Easter bunny ducks, pine boughs shed snow, and holiday bulbs ripple.
+- **Reduce motion option:** A `Reduce motion` menu switch freezes the scenery into a still frame, in addition to honoring the system `prefers-reduced-motion` setting.
+- **Winter unchanged where it matters:** Snow physics, the locked snowman ground height, smooth multi-line frost, composer controls and keyboard behavior are the same as v2.2.2. Existing winter scene choices carry over automatically.
 
 ## What's New in v2.2.2
 
@@ -24,25 +40,31 @@ Unofficial, sanitized Canvas 2D seasonal scenery patch and custom-frontend sourc
 ## Features
 
 - **Four local-calendar seasons** resolved strictly from `Date.getMonth()` with zero network calls, zero geolocation, and zero identity collection:
-  - **Winter (Dec–Feb):** Composer-safe frost & ice cracks, speed-based snow physics (slow cursor motion piles textured snow; medium/fast sweeps clear snow with spray puffs; steady snowfall replenishes cleared troughs), settled flickable snowmen, and three rotating winter scenes (`Warm-lit house`, `Igloo`, `Quiet classic`).
-  - **Spring (Mar–May):** Sprouting pastel daisies, illustrated blossom branches, grass tufts, wipeable settled petals, and drifting cherry blossom petals.
-  - **Summer (Jun–Aug):** Fully sculptable and wipeable golden sand berm with nestled seashells, pebbles, dune grass, and warm sun motes.
-  - **Fall (Sep–Nov):** Full-width accumulating carpet of maple and oak leaves with raking, fast scattering, and falling leaf replenishment.
-- **Composer-safe geometry:** Art and frost cracks bend and clip around padded safe zones for Attach, Model Picker, Dictate, Send, prompt text, labels, and focus rings so every control stays visible and clickable.
-- **Compact top-right controls:** One-click seasonal toggle (dynamic season icon) and compact options menu (`Season` override, `Winter scene` override, `Build a Snowman`, `Reset Snow & Snowmen`), persisted locally in `localStorage` / `sessionStorage`.
-- **Accessibility & isolation:** Honors `prefers-reduced-motion`, performs zero network requests, adds no background services, and touches no desktop bridge APIs or backend routes.
+  - **Winter (Dec–Feb):** Composer-safe frost & ice cracks, speed-based snow physics (slow cursor motion piles textured snow; medium/fast sweeps clear snow with spray puffs; steady snowfall replenishes cleared troughs), settled flickable snowmen, and five winter scenes (`Warm-lit house`, `Igloo`, `Quiet classic`, `Pine grove`, `Frozen pond`) plus four holiday specials.
+  - **Spring (Mar–May):** Sprouting pastel daisies, blossom branches, sweepable petals, and three scenes (`Blossoms & daisies`, `Tulip garden`, `Spring showers`) plus St. Patrick's Day and Easter.
+  - **Summer (Jun–Aug):** Sculptable golden sand berm with nudgeable shells and pebbles, and three scenes (`Sandy beach`, `Sandcastle`, `Tide pool`) plus Midsummer and Summer fireworks.
+  - **Fall (Sep–Nov):** Accumulating maple and oak leaf carpet that gathers under a slow cursor and scatters on a flick, and three scenes (`Leaf carpet`, `Apple orchard`, `Woodland`) plus Halloween and Harvest.
+- **Composer-safe geometry:** Art and frost cracks bend and clip around padded safe zones for Attach, Model Picker, Dictate, Send, prompt text, labels, and focus rings so every control stays visible and clickable. The scenery never intercepts clicks.
+- **Compact top-right controls:** One-click seasonal toggle (dynamic season icon) and a compact options menu (`Season`, `<Season> scene` with `Rotate each launch`, `Holiday specials`, `Holiday specials in rotation`, `Reduce motion`, and per-season reset actions), persisted locally in `localStorage` / `sessionStorage`.
+- **Accessibility & isolation:** Honors `prefers-reduced-motion` plus a `Reduce motion` menu switch, plays no sounds, performs zero network requests, adds no background services, and touches no desktop bridge APIs or backend routes.
 
 ## Visual Showcase
 
-Demo video (`1280×800`, H.264, `30 fps`, `17.53s`, captured against an isolated synthetic workspace): [media/t3-scenery-v2.2-demo.mp4](media/t3-scenery-v2.2-demo.mp4)
+All v2.3 screenshots were captured from the Scenery-only v2.3.0 production build against an isolated synthetic workspace.
 
-| Winter (Warm-lit house) | Spring (Pastel daisies & blossoms) |
+| Winter (Holiday lights) | Spring (Tulip garden) |
 | --- | --- |
-| ![Winter scenery](media/t3-scenery-v2.2-winter.png) | ![Spring scenery](media/t3-scenery-v2.2-spring.png) |
+| ![Winter scenery](media/t3-scenery-v2.3-winter.png) | ![Spring scenery](media/t3-scenery-v2.3-spring.png) |
 
-| Summer (Wipeable sand berm) | Fall (Accumulating leaf carpet) |
+| Summer (Sandcastle) | Fall (Apple orchard) |
 | --- | --- |
-| ![Summer scenery](media/t3-scenery-v2.2-summer.png) | ![Fall scenery](media/t3-scenery-v2.2-fall.png) |
+| ![Summer scenery](media/t3-scenery-v2.3-summer.png) | ![Fall scenery](media/t3-scenery-v2.3-fall.png) |
+
+| Winter menu | More scenes (Igloo, Pine grove, Frozen pond, Spring showers, Tide pool, Woodland) |
+| --- | --- |
+| ![Seasonal scenery menu](media/t3-scenery-v2.3-menu.png) | ![More scenes](media/t3-scenery-v2.3-contact-sheet.png) |
+
+Holiday lights close-up: [media/t3-scenery-v2.3-winter-detail.png](media/t3-scenery-v2.3-winter-detail.png). The v2.2 demo video is still available at [media/t3-scenery-v2.2-demo.mp4](media/t3-scenery-v2.2-demo.mp4).
 
 ## Audited Target Version
 
@@ -51,15 +73,15 @@ Demo video (`1280×800`, H.264, `30 fps`, `17.53s`, captured against an isolated
 | Upstream repository | `https://github.com/pingdotgg/t3code.git` |
 | Upstream tag | `v0.1.17-nightly.20261218.6431` |
 | Upstream commit | `6da2eccc26c15a661ef1247c0630867f341a4308` |
-| Patch file | `patches/t3code-seasonal-scenery-v2.2.2.patch` (16 files, `+13542 / -6`) |
-| Patch SHA-256 | `071B3D9B018CFAC25BD379FAAE731529C076195962CA8C757420D57977A52AE8` |
+| Patch file | `patches/t3code-seasonal-scenery-v2.3.0.patch` (27 files, `+21456 / -6`) |
+| Patch SHA-256 | `CD39485E9BACD9F8578C0E5F8B92E4D7A80EA52801B59F6BDA80E6CD03E093E1` |
 | Upstream official guide | [docs/user/custom-frontends.md](https://github.com/pingdotgg/t3code/blob/v0.1.17-nightly.20261218.6431/docs/user/custom-frontends.md) |
 
 Other T3 Code versions are not verified. Check **About T3 Code** before loading a built frontend.
 
 ## Build from Source (Recommended)
 
-This repository ships only the sanitized Scenery v2.2.2 source files and unified diff — never modified application binaries or repacked `app.asar` files.
+This repository ships only the sanitized Scenery v2.3.0 source files and unified diff — never modified application binaries or repacked `app.asar` files.
 
 1. **Check out the pinned upstream commit in a separate folder:**
 
@@ -75,8 +97,8 @@ This repository ships only the sanitized Scenery v2.2.2 source files and unified
 2. **Audit and apply the Scenery-only patch:**
 
    ```sh
-   git apply --check /path/to/t3code-seasonal-scenery/patches/t3code-seasonal-scenery-v2.2.2.patch
-   git apply /path/to/t3code-seasonal-scenery/patches/t3code-seasonal-scenery-v2.2.2.patch
+   git apply --check /path/to/t3code-seasonal-scenery/patches/t3code-seasonal-scenery-v2.3.0.patch
+   git apply /path/to/t3code-seasonal-scenery/patches/t3code-seasonal-scenery-v2.3.0.patch
    ```
 
 3. **Install dependencies, run Scenery unit tests, and build `apps/web/dist` (using upstream Vite+ `vp`):**
@@ -84,7 +106,7 @@ This repository ships only the sanitized Scenery v2.2.2 source files and unified
    ```sh
    vp i
    cd apps/web
-   vp test run --project unit src/components/winter/seasonalStore.test.ts src/components/winter/winterSceneryEngine.test.ts
+   vp test run --project unit src/components/winter
    vp build
    ```
 
@@ -112,9 +134,9 @@ See upstream's [Custom frontends on desktop](https://github.com/pingdotgg/t3code
 
 ## Contents
 
-- `patches/t3code-seasonal-scenery-v2.2.2.patch` — Current unified diff against `6da2eccc26c15a661ef1247c0630867f341a4308` (previous patches kept at `patches/t3code-seasonal-scenery-v2.2.1.patch` and `patches/t3code-seasonal-scenery-v2.2.patch`).
-- `src/apps/web/src/components/winter/` — Sanitized Scenery v2.2.2 TypeScript source and unit test files for direct inspection.
-- `media/` — Demo MP4 and four seasonal PNG screenshots captured from the Scenery-only v2.2 build in an isolated synthetic workspace.
+- `patches/t3code-seasonal-scenery-v2.3.0.patch` — Current unified diff against `6da2eccc26c15a661ef1247c0630867f341a4308` (previous patches kept at `patches/t3code-seasonal-scenery-v2.2.2.patch`, `patches/t3code-seasonal-scenery-v2.2.1.patch` and `patches/t3code-seasonal-scenery-v2.2.patch`).
+- `src/apps/web/src/components/winter/` — Sanitized Scenery v2.3.0 TypeScript source and test files for direct inspection.
+- `media/` — v2.3 seasonal, menu and scene screenshots captured from the Scenery-only v2.3.0 build (plus the v2.2 screenshots and demo MP4), all in an isolated synthetic workspace.
 - `PROVENANCE.md` — Source lineage, SHA-256 checksums, and privacy/license audit record.
 - `AGENTS.md` — Step-by-step safety instructions for AI coding agents.
 - `LICENSE` — MIT License for this Scenery patch/overlay.
@@ -122,6 +144,6 @@ See upstream's [Custom frontends on desktop](https://github.com/pingdotgg/t3code
 
 ## Licensing & Attribution
 
-- Seasonal Scenery v2.2.2 patch, overlay components, and documentation are licensed under the [MIT License](LICENSE).
+- Seasonal Scenery v2.3.0 patch, overlay components, and documentation are licensed under the [MIT License](LICENSE).
 - T3 Code is developed by T3 Tools Inc. and licensed under the MIT License (`Copyright (c) 2026 T3 Tools Inc.`); see [UPSTREAM-LICENSE-T3.txt](UPSTREAM-LICENSE-T3.txt).
 - When building `apps/web/dist` from the upstream monorepo, Vite+ emits `third-party-licenses.json` inside the build output. Retain that file alongside any redistributed build archive.

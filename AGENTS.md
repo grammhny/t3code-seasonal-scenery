@@ -1,4 +1,4 @@
-# AGENTS.md — Safe Agent Guide for T3 Seasonal Scenery v2.2.2
+# AGENTS.md — Safe Agent Guide for T3 Seasonal Scenery v2.3.0
 
 Follow every step below when building, testing, auditing, or upgrading this Scenery-only custom frontend patch for T3 Code Desktop (`pingdotgg/t3code`).
 
@@ -25,7 +25,7 @@ Follow every step below when building, testing, auditing, or upgrading this Scen
    Expected SHA: `6da2eccc26c15a661ef1247c0630867f341a4308`. Stop and ask the user if their **About T3 Code** version differs.
 
 2. **Audit the patch before applying:**
-   - Verify `patches/t3code-seasonal-scenery-v2.2.2.patch` SHA-256 matches `PROVENANCE.md` (`071B3D9B018CFAC25BD379FAAE731529C076195962CA8C757420D57977A52AE8`).
+   - Verify `patches/t3code-seasonal-scenery-v2.3.0.patch` SHA-256 matches `PROVENANCE.md` (`CD39485E9BACD9F8578C0E5F8B92E4D7A80EA52801B59F6BDA80E6CD03E093E1`).
    - Confirm only these 6 upstream files are modified:
      - `apps/web/src/AppRoot.tsx`
      - `apps/web/src/components/ChatView.tsx`
@@ -33,14 +33,14 @@ Follow every step below when building, testing, auditing, or upgrading this Scen
      - `apps/web/src/components/RightPanelTabs.tsx`
      - `apps/web/src/components/chat/ChatHeader.tsx`
      - `apps/web/src/components/chat/PanelLayoutControls.tsx`
-   - Confirm all 10 added files reside inside `apps/web/src/components/winter/`.
+   - Confirm all 21 added files reside inside `apps/web/src/components/winter/`.
    - Confirm there are no external HTTP URLs (other than the standard SVG XML namespace URI `http://www.w3.org/2000/svg`), no outbound network API calls, and no `desktopBridge` mutations.
 
 3. **Dry-run and apply patch:**
 
    ```sh
-   git apply --check /path/to/patches/t3code-seasonal-scenery-v2.2.2.patch
-   git apply /path/to/patches/t3code-seasonal-scenery-v2.2.2.patch
+   git apply --check /path/to/patches/t3code-seasonal-scenery-v2.3.0.patch
+   git apply /path/to/patches/t3code-seasonal-scenery-v2.3.0.patch
    ```
 
 4. **Install, test, and build (isolated checkout):**
@@ -48,7 +48,7 @@ Follow every step below when building, testing, auditing, or upgrading this Scen
    ```sh
    vp i
    cd apps/web
-   vp test run --project unit src/components/winter/seasonalStore.test.ts src/components/winter/winterSceneryEngine.test.ts
+   vp test run --project unit src/components/winter
    vp build
    ```
 

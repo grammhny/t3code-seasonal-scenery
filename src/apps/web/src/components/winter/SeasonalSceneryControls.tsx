@@ -1,6 +1,6 @@
-import { useGT } from "gt-react";
+import { useGT, useLocale } from "gt-react";
 import { ChevronDownIcon, Flower2Icon, LeafIcon, SnowflakeIcon, SunIcon } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 
 import { Button } from "../ui/button";
 import {
@@ -9,6 +9,7 @@ import {
   MenuGroup,
   MenuGroupLabel,
   MenuItem,
+  MenuItemDetail,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -18,19 +19,22 @@ import {
 } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Toggle } from "../ui/toggle";
+import { HOLIDAY_SCENES, REGULAR_SCENES, holidayWindowFor, type SceneId } from "./sceneCatalog";
 import {
   emitSeasonalAction,
   getSeasonalScenerySnapshot,
+  isSceneOverrideForSeason,
   isSeasonOverride,
-  isWinterVariationOverride,
+  setHolidaySpecialsEnabled,
+  setMotionPreference,
+  setSceneOverride,
   setSeasonOverride,
   setSeasonalEnabled,
-  setWinterVariationOverride,
   subscribeSeasonalScenery,
+  type SceneOverride,
   type SeasonId,
   type SeasonOverride,
   type SeasonalSceneryState,
-  type WinterVariationOverride,
 } from "./seasonalStore";
 
 const SERVER_SNAPSHOT: SeasonalSceneryState = {
@@ -38,9 +42,12 @@ const SERVER_SNAPSHOT: SeasonalSceneryState = {
   seasonOverride: "auto",
   resolvedSeason: "winter",
   autoSeason: "winter",
-  winterVariationOverride: "auto",
-  sessionWinterVariation: "cottage",
-  activeWinterVariation: "cottage",
+  sceneOverrides: { winter: "auto", spring: "auto", summer: "auto", fall: "auto" },
+  sceneOverride: "auto",
+  activeScene: "cottage",
+  activeHolidayScenes: [],
+  holidaySpecials: true,
+  motion: "system",
 };
 
 function SeasonToggleIcon({ season }: { season: SeasonId }) {
@@ -50,32 +57,51 @@ function SeasonToggleIcon({ season }: { season: SeasonId }) {
   return <SnowflakeIcon className="size-4" aria-hidden />;
 }
 
+function sceneOptionTestId(season: SeasonId, value: SceneOverride): string {
+  return season === "winter"
+    ? `seasonal-option-winter-${value}`
+    : `seasonal-option-scene-${season}-${value}`;
+}
+
+function formatHolidayHint(scene: SceneId, locale: string): string {
+  const range = holidayWindowFor(scene, new Date());
+  if (!range) return "";
+  try {
+    const fmt = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
+    return fmt.formatRange(range.start, range.end);
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Top-right seasonal scenery toggle and compact native options menu
- * (season override, winter scene variation override, build snowman, reset snow).
+ * Top-right seasonal scenery toggle and compact options menu: season, the resolved
+ * season's scene (rotation, named scenes, holiday specials), motion and season actions.
  */
 export function SeasonalSceneryControls() {
   const gt = useGT();
+  const locale = useLocale();
   const [menuOpen, setMenuOpen] = useState(false);
   const state = useSyncExternalStore(
     subscribeSeasonalScenery,
     getSeasonalScenerySnapshot,
     () => SERVER_SNAPSHOT,
   );
+  const season = state.resolvedSeason;
 
   const toggleTooltip = state.enabled
-    ? state.resolvedSeason === "spring"
+    ? season === "spring"
       ? gt`Hide spring scenery`
-      : state.resolvedSeason === "summer"
+      : season === "summer"
         ? gt`Hide summer scenery`
-        : state.resolvedSeason === "fall"
+        : season === "fall"
           ? gt`Hide fall scenery`
           : gt`Hide winter scenery`
-    : state.resolvedSeason === "spring"
+    : season === "spring"
       ? gt`Show spring scenery`
-      : state.resolvedSeason === "summer"
+      : season === "summer"
         ? gt`Show summer scenery`
-        : state.resolvedSeason === "fall"
+        : season === "fall"
           ? gt`Show fall scenery`
           : gt`Show winter scenery`;
 
@@ -87,15 +113,65 @@ export function SeasonalSceneryControls() {
     { value: "fall", label: gt`Fall` },
   ];
 
-  const winterVariationOptions: ReadonlyArray<{
-    readonly value: WinterVariationOverride;
-    readonly label: string;
-  }> = [
-    { value: "auto", label: gt`Rotate each launch` },
-    { value: "cottage", label: gt`Warm-lit house` },
-    { value: "igloo", label: gt`Igloo` },
-    { value: "classic", label: gt`Quiet classic` },
-  ];
+  const sceneLabels: Readonly<Record<SceneId, string>> = {
+    cottage: gt`Warm-lit house`,
+    igloo: gt`Igloo`,
+    classic: gt`Quiet classic`,
+    pines: gt`Pine grove`,
+    pond: gt`Frozen pond`,
+    "holiday-lights": gt`Holiday lights`,
+    "new-year": gt`New Year's Eve`,
+    "lunar-new-year": gt`Lunar New Year`,
+    valentines: gt`Valentine's Day`,
+    blossom: gt`Blossoms & daisies`,
+    tulips: gt`Tulip garden`,
+    showers: gt`Spring showers`,
+    "st-patricks": gt`St. Patrick's Day`,
+    easter: gt`Easter`,
+    beach: gt`Sandy beach`,
+    sandcastle: gt`Sandcastle`,
+    tidepool: gt`Tide pool`,
+    midsummer: gt`Midsummer`,
+    fireworks: gt`Summer fireworks`,
+    leaves: gt`Leaf carpet`,
+    orchard: gt`Apple orchard`,
+    woodland: gt`Woodland`,
+    halloween: gt`Halloween`,
+    harvest: gt`Harvest`,
+  };
+
+  const sceneGroupLabel =
+    season === "spring"
+      ? gt`Spring scene`
+      : season === "summer"
+        ? gt`Summer scene`
+        : season === "fall"
+          ? gt`Fall scene`
+          : gt`Winter scene`;
+
+  const resetLabel =
+    season === "spring"
+      ? gt`Reset Petals`
+      : season === "summer"
+        ? gt`Reset Sand`
+        : season === "fall"
+          ? gt`Reset Leaves`
+          : gt`Reset Snow & Snowmen`;
+  const activeNowLabel = gt`Active now`;
+
+  const onSceneChange = (value: unknown): void => {
+    if (isSceneOverrideForSeason(season, value)) setSceneOverride(season, value);
+  };
+
+  const renderSceneItem = (value: SceneOverride, label: string, detail?: ReactNode) => (
+    <MenuRadioItem key={value} value={value} data-testid={sceneOptionTestId(season, value)}>
+      <span className="flex items-center justify-between gap-3">
+        <span className="flex-1">{label}</span>
+        {detail}
+        <MenuRadioItemIndicator />
+      </span>
+    </MenuRadioItem>
+  );
 
   return (
     <div className="flex h-full shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
@@ -110,11 +186,11 @@ export function SeasonalSceneryControls() {
           onPressedChange={setSeasonalEnabled}
           aria-label={gt`Toggle seasonal scenery`}
           data-testid="winter-scenery-toggle"
-          data-season={state.resolvedSeason}
+          data-season={season}
           variant="ghost"
           size="sm"
         >
-          <SeasonToggleIcon season={state.resolvedSeason} />
+          <SeasonToggleIcon season={season} />
         </Toggle>
       </SharedTooltipTrigger>
 
@@ -140,7 +216,7 @@ export function SeasonalSceneryControls() {
           <ChevronDownIcon className="size-3 opacity-75" aria-hidden />
         </SharedTooltipTrigger>
 
-        <MenuPopup align="end" side="bottom" className="min-w-52">
+        <MenuPopup align="end" side="bottom" className="min-w-56">
           <MenuCheckboxItem
             variant="switch"
             checked={state.enabled}
@@ -157,9 +233,7 @@ export function SeasonalSceneryControls() {
             <MenuRadioGroup
               value={state.seasonOverride}
               onValueChange={(value) => {
-                if (isSeasonOverride(value)) {
-                  setSeasonOverride(value);
-                }
+                if (isSeasonOverride(value)) setSeasonOverride(value);
               }}
             >
               {seasonOptions.map((option) => (
@@ -180,44 +254,69 @@ export function SeasonalSceneryControls() {
           <MenuSeparator />
 
           <MenuGroup>
-            <MenuGroupLabel>{gt`Winter scene`}</MenuGroupLabel>
-            <MenuRadioGroup
-              value={state.winterVariationOverride}
-              onValueChange={(value) => {
-                if (isWinterVariationOverride(value)) {
-                  setWinterVariationOverride(value);
-                }
-              }}
-            >
-              {winterVariationOptions.map((option) => (
-                <MenuRadioItem
-                  key={option.value}
-                  value={option.value}
-                  data-testid={`seasonal-option-winter-${option.value}`}
-                >
-                  <span className="flex items-center justify-between gap-3">
-                    <span className="flex-1">{option.label}</span>
-                    <MenuRadioItemIndicator />
-                  </span>
-                </MenuRadioItem>
-              ))}
+            <MenuGroupLabel>{sceneGroupLabel}</MenuGroupLabel>
+            <MenuRadioGroup value={state.sceneOverride} onValueChange={onSceneChange}>
+              {renderSceneItem("auto", gt`Rotate each launch`)}
+              {REGULAR_SCENES[season].map((scene) => renderSceneItem(scene, sceneLabels[scene]))}
             </MenuRadioGroup>
           </MenuGroup>
 
-          {state.enabled && state.resolvedSeason === "winter" ? (
+          <MenuGroup>
+            <MenuGroupLabel>{gt`Holiday specials`}</MenuGroupLabel>
+            <MenuRadioGroup value={state.sceneOverride} onValueChange={onSceneChange}>
+              {HOLIDAY_SCENES[season].map((scene) =>
+                renderSceneItem(
+                  scene,
+                  sceneLabels[scene],
+                  <MenuItemDetail>
+                    {state.activeHolidayScenes.includes(scene) ? (
+                      <span
+                        className="me-1.5 inline-block size-1.5 rounded-full bg-primary align-middle"
+                        role="img"
+                        aria-label={activeNowLabel}
+                        data-testid={`seasonal-holiday-active-${scene}`}
+                      />
+                    ) : null}
+                    {formatHolidayHint(scene, locale)}
+                  </MenuItemDetail>,
+                ),
+              )}
+            </MenuRadioGroup>
+          </MenuGroup>
+
+          <MenuSeparator />
+
+          <MenuCheckboxItem
+            checked={state.holidaySpecials}
+            onCheckedChange={setHolidaySpecialsEnabled}
+            data-testid="seasonal-scenery-holiday-specials"
+          >
+            {gt`Holiday specials in rotation`}
+          </MenuCheckboxItem>
+          <MenuCheckboxItem
+            checked={state.motion === "reduced"}
+            onCheckedChange={(checked) => setMotionPreference(checked ? "reduced" : "system")}
+            data-testid="seasonal-scenery-reduce-motion"
+          >
+            {gt`Reduce motion`}
+          </MenuCheckboxItem>
+
+          {state.enabled ? (
             <>
               <MenuSeparator />
-              <MenuItem
-                data-testid="seasonal-action-build-snowman"
-                onClick={() => emitSeasonalAction("build-snowman")}
-              >
-                {gt`Build a Snowman`}
-              </MenuItem>
+              {season === "winter" ? (
+                <MenuItem
+                  data-testid="seasonal-action-build-snowman"
+                  onClick={() => emitSeasonalAction("build-snowman")}
+                >
+                  {gt`Build a Snowman`}
+                </MenuItem>
+              ) : null}
               <MenuItem
                 data-testid="seasonal-action-reset-snow"
                 onClick={() => emitSeasonalAction("reset-snow")}
               >
-                {gt`Reset Snow & Snowmen`}
+                {resetLabel}
               </MenuItem>
             </>
           ) : null}

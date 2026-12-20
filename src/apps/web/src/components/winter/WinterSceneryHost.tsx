@@ -15,9 +15,10 @@ import {
   createSeasonalSkyEngine,
   drawSeasonalCardFrame,
 } from "./seasonalEngines";
+import { type SceneId, type WinterSceneId, isSceneForSeason } from "./sceneCatalog";
 import {
+  type MotionPreference,
   type SeasonId,
-  type WinterVariation,
   getSeasonalScenerySnapshot,
   refreshAutoSeason,
   setSeasonalEnabled,
@@ -35,7 +36,11 @@ import {
   drawCardFrost,
   frostGrowForLen,
 } from "./winterSceneryEngine";
-import { computeWinterVariationLayout, drawWinterVariation } from "./winterVariations";
+import {
+  computeWinterVariationLayout,
+  createWinterSceneInteraction,
+  drawWinterVariation,
+} from "./winterVariations";
 
 const SKY_HEIGHT = 116;
 const CANVAS_HEIGHT = 144;
@@ -116,6 +121,10 @@ function detectIsDark(): boolean {
   return true;
 }
 
+function winterSceneOf(scene: SceneId): WinterSceneId {
+  return isSceneForSeason("winter", scene) ? scene : "cottage";
+}
+
 function findComposerCard(): HTMLElement | null {
   for (const sel of COMPOSER_SELECTORS) {
     const list = document.querySelectorAll<HTMLElement>(sel);
@@ -188,7 +197,9 @@ export function WinterSceneryHost() {
 
     const initialSnap = getSeasonalScenerySnapshot();
     let activeSeason: SeasonId = initialSnap.resolvedSeason;
-    let activeWinterVariation: WinterVariation = initialSnap.activeWinterVariation;
+    let activeScene: SceneId = initialSnap.activeScene;
+    let motionPref: MotionPreference = initialSnap.motion;
+    const winterInteraction = createWinterSceneInteraction();
     let seasonalEngine: SeasonalSkyEngine | null = null;
     let currentRidge: RidgeSpec = { x: SIDE_PAD, y: SKY_HEIGHT, w: 0, cornerRadiusPx: 16 };
 
@@ -202,7 +213,7 @@ export function WinterSceneryHost() {
         seasonalEngine.clearPuffs();
         seasonalEngine.resetPointerTracking();
       }
-      seasonalEngine = createSeasonalSkyEngine(season);
+      seasonalEngine = createSeasonalSkyEngine(season, activeScene);
       if (currentRidge.w > 0) {
         seasonalEngine.resize(currentRidge.w + SIDE_PAD * 2, CANVAS_HEIGHT, currentRidge);
       }
@@ -214,24 +225,23 @@ export function WinterSceneryHost() {
         snowEngine.setReservedSpans([]);
         return;
       }
-      const layout = computeWinterVariationLayout(activeWinterVariation, currentRidge);
+      const layout = computeWinterVariationLayout(winterSceneOf(activeScene), currentRidge);
       snowEngine.setReservedSpans(layout.reservedSpans);
     };
 
     const updateSeasonDatasetAttrs = (): void => {
-      const varAttr = activeSeason === "winter" ? activeWinterVariation : "none";
-      if (frostRoot) {
-        frostRoot.dataset.season = activeSeason;
-        frostRoot.dataset.winterVariation = varAttr;
-      }
-      if (snowLayer) {
-        snowLayer.dataset.season = activeSeason;
-        snowLayer.dataset.winterVariation = varAttr;
+      const varAttr = activeSeason === "winter" ? activeScene : "none";
+      for (const el of [frostRoot, snowLayer]) {
+        if (!el) continue;
+        el.dataset.season = activeSeason;
+        el.dataset.scene = activeScene;
+        el.dataset.winterVariation = varAttr;
       }
     };
 
     let isDark = detectIsDark();
-    let reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+    let reducedMotion = motionPref === "reduced" || (mq?.matches ?? false);
     let activeCard: HTMLElement | null = null;
     let activeCardPrevPosition: string | null = null;
     let activeEditor: HTMLElement | null = null;
@@ -358,7 +368,7 @@ export function WinterSceneryHost() {
       }
       const grow = reducedMotion ? 1 : frostGrowCur;
       const textSig = activeSeason === "winter" ? textRetreatField.getSignature() : "";
-      const sig = `${activeSeason}|${activeSeason === "winter" ? activeWinterVariation : ""}|${frostW}x${frostH}@${frostDpr}|${grow.toFixed(3)}|${isDark ? 1 : 0}|${frostRTL},${frostRTR},${frostRBL},${frostRBR}|${activeSeason === "winter" ? pileVersion : 0}|${safeZonesKey}|${textSig}`;
+      const sig = `${activeSeason}|${activeScene}|${frostW}x${frostH}@${frostDpr}|${grow.toFixed(3)}|${isDark ? 1 : 0}|${frostRTL},${frostRTR},${frostRBL},${frostRBR}|${activeSeason === "winter" ? pileVersion : 0}|${safeZonesKey}|${textSig}`;
       if (!force && sig === lastFrostSig) return;
       lastFrostSig = sig;
       clearHiDpi(frostCtx, frostDpr);
@@ -389,6 +399,7 @@ export function WinterSceneryHost() {
           bottomRightRadius: frostRBR,
           isDark,
           safeZones,
+          sceneId: activeScene,
         });
       }
     };
@@ -407,7 +418,7 @@ export function WinterSceneryHost() {
     const drawSkyFrame = (ctx: CanvasRenderingContext2D, nowSec: number, dt: number): void => {
       clearHiDpi(ctx, snowDpr);
       if (activeSeason === "winter") {
-        const variation = activeWinterVariation;
+        const variation = winterSceneOf(activeScene);
         snowEngine.stepAndDraw(
           ctx,
           nowSec,
@@ -424,6 +435,7 @@ export function WinterSceneryHost() {
               isDark,
               reducedMotion,
               pal,
+              winterInteraction,
             );
           },
         );
@@ -1026,16 +1038,29 @@ export function WinterSceneryHost() {
       if (overSky && (dx !== 0 || dy !== 0)) {
         const localX = e.clientX - (r.left - SIDE_PAD);
         const localY = e.clientY - topY;
+        const nowSec = performance.now() / 1000;
         const activeEngine =
           activeSeason === "winter" ? snowEngine : ensureSeasonalEngine(activeSeason);
-        const touched = activeEngine.handlePointerMove(
+        let touched = activeEngine.handlePointerMove(
           localX,
           localY,
           dx,
           dy,
           e.buttons !== 0,
-          performance.now() / 1000,
+          nowSec,
         );
+        if (activeSeason === "winter") {
+          const sceneTouched = winterInteraction.handlePointerMove(
+            winterSceneOf(activeScene),
+            currentRidge,
+            localX,
+            localY,
+            dx,
+            dy,
+            nowSec,
+          );
+          touched = sceneTouched || touched;
+        }
         if (touched) kickSnow();
       }
     };
@@ -1062,13 +1087,17 @@ export function WinterSceneryHost() {
     const unsubscribeStore = subscribeSeasonalScenery(() => {
       if (disposed) return;
       const snap = getSeasonalScenerySnapshot();
+      if (snap.motion !== motionPref) {
+        motionPref = snap.motion;
+        applyReducedMotion();
+      }
       const seasonChanged = snap.resolvedSeason !== activeSeason;
-      const variationChanged = snap.activeWinterVariation !== activeWinterVariation;
-      if (!seasonChanged && !variationChanged) return;
+      const sceneChanged = snap.activeScene !== activeScene;
+      if (!seasonChanged && !sceneChanged) return;
 
       activeSeason = snap.resolvedSeason;
-      activeWinterVariation = snap.activeWinterVariation;
-
+      activeScene = snap.activeScene;
+      winterInteraction.reset();
       if (seasonChanged) {
         closeMenu();
         resetPointerState();
@@ -1079,14 +1108,12 @@ export function WinterSceneryHost() {
           seasonalEngine.clearPuffs();
           seasonalEngine.resetPointerTracking();
         }
-        if (activeSeason !== "winter") {
-          ensureSeasonalEngine(activeSeason);
-        }
       }
       if (activeSeason === "winter") {
         syncWinterReservedSpans();
         frostGrowTarget = 1;
       } else {
+        ensureSeasonalEngine(activeSeason).setScene(activeScene);
         frostGrowTarget = frostGrowForLen(lastTextLen);
       }
       updateSeasonDatasetAttrs();
@@ -1110,6 +1137,7 @@ export function WinterSceneryHost() {
       } else if (action === "reset-snow") {
         if (activeSeason === "winter") {
           snowEngine.resetSnow();
+          winterInteraction.reset();
         } else {
           ensureSeasonalEngine(activeSeason).reset();
         }
@@ -1150,9 +1178,10 @@ export function WinterSceneryHost() {
     document.documentElement.addEventListener("pointerleave", onPointerLeave);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
-    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
-    const onMotionChange = (ev: MediaQueryListEvent): void => {
-      reducedMotion = ev.matches;
+    const applyReducedMotion = (): void => {
+      const next = motionPref === "reduced" || (mq?.matches ?? false);
+      if (next === reducedMotion) return;
+      reducedMotion = next;
       if (reducedMotion) {
         stopLoops();
         drawFrostFrame(true);
@@ -1162,6 +1191,7 @@ export function WinterSceneryHost() {
         kickFrost();
       }
     };
+    const onMotionChange = (): void => applyReducedMotion();
     mq?.addEventListener?.("change", onMotionChange);
 
     return () => {
